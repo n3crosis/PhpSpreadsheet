@@ -2,6 +2,7 @@
 
 namespace PhpOffice\PhpSpreadsheet\Reader\Xlsx;
 
+use PhpOffice\PhpSpreadsheet\Reader\Xlsx;
 use PhpOffice\PhpSpreadsheet\Reader\Xlsx\Styles as StyleReader;
 use PhpOffice\PhpSpreadsheet\Style\Color;
 use PhpOffice\PhpSpreadsheet\Style\Conditional;
@@ -255,8 +256,7 @@ class ConditionalStyles
 
             if (count($cfRule->formula) >= 1) {
                 foreach ($cfRule->formula as $formulax) {
-                    $formula = (string) $formulax;
-                    $formula = str_replace(['_xlfn.', '_xlws.'], '', $formula);
+                    $formula = Xlsx::replacePrefixes((string) $formulax);
                     if ($formula === 'TRUE') {
                         $objConditional->addCondition(true);
                     } elseif ($formula === 'FALSE') {
