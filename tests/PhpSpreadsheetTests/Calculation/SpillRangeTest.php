@@ -45,6 +45,7 @@ class SpillRangeTest extends TestCase
             'qualified' => ['Sheet1!A1'],
             'quoted space' => ["'Sheet 1'!A1", 'Sheet 1'],
             'double quote' => ["'She\"et'!A1", 'She"et'],
+            'double quotes at both ends' => ["'\"North\"'!A1", '"North"'],
             'both quote types' => ["'She\"et''s'!A1", "She\"et's"],
             'Chinese' => ['工作表!A1', '工作表'],
             'precomposed accent' => ['Résumé!A1', 'Résumé'],
@@ -84,6 +85,9 @@ class SpillRangeTest extends TestCase
             'two spill arguments' => ['=SUM(A1#,A1#)', 6],
             'IF true branch' => ['=IF(TRUE,SUM(!A1#),1/0)', 3],
             'IF false branch' => ['=IF(FALSE,1/0,SUM(!A1#))', 3],
+            'missing sheet with local spill' => ['=SUM(Missing!A1#)', '#REF!'],
+            'missing quoted sheet' => ["=IFERROR(SUM('Missing Sheet'!A1#),7)", 7],
+            'blank anchor' => ['=SUM(C1#)', '#REF!'],
             'pruned missing sheet' => ['=IF(FALSE,SUM(Missing!A1#),7)', 7],
             'nested condition' => ['=IF(SUM(!A1#)=3,IF(TRUE,SUM(!A1#),1/0),1/0)', 3],
             'matrix row separators' => ['=SUM({1;2})+SUM(!A1#)', 6],
@@ -130,6 +134,24 @@ class SpillRangeTest extends TestCase
         $this->sheet->setCellValue('C1', 10);
         $this->sheet->setCellValue('D1', '=SUM(' . $start . 'C1:' . $end . 'B1#)');
         self::assertSame(12, $this->calculation->calculateCellValue($this->sheet->getCell('D1')));
+    }
+
+    public function testConsecutiveApostrophesResolveToTheCorrectSheet(): void
+    {
+        $this->sheet->setTitle("O''Brien");
+        $other = $this->spreadsheet->createSheet()->setTitle("O'Brien");
+        $other->setCellValue('A1', '={4;5}');
+        $other->getCell('A1')->setFormulaAttributes(['t' => 'array', 'ref' => 'A1:A2']);
+
+        $results = $this->spreadsheet->createSheet();
+        $results->setCellValue('A1', "=SUM('O''''Brien'!A1#)");
+        $results->setCellValue('A2', "=SUM(ANCHORARRAY('O''''Brien'!A1))");
+        $results->setCellValue('A3', "=SUM('O''''Brien'!A1:A2)");
+        $results->setCellValue('A4', "=SUM('O''Brien'!A1#)");
+        self::assertSame(3, $results->getCell('A1')->getCalculatedValue());
+        self::assertSame(3, $results->getCell('A2')->getCalculatedValue());
+        self::assertSame(3, $results->getCell('A3')->getCalculatedValue());
+        self::assertSame(9, $results->getCell('A4')->getCalculatedValue());
     }
 
     public function testRangePrefixIsNotDecodedTwice(): void

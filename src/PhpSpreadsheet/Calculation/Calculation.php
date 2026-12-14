@@ -1196,18 +1196,24 @@ class Calculation extends CalculationLocale
         . ')+' // one or more occurrences
         . '\s*[)])/i'; // optional whitespace, end paren
 
+    // Range operators and reference-taking functions parse this address again.
+    private static function qualifyReference(string $worksheetName, string $address): string
+    {
+        return "'" . str_replace("'", "''", $worksheetName) . "'!" . $address;
+    }
+
     // Prefixes here have already had doubled quotes decoded. Remove only
     // the enclosing pair, preserving any quotes in the worksheet title.
-    private static function normalizeWorksheetPrefix(string $prefix): string
+    private static function unquoteWorksheetPrefix(string $prefix): string
     {
         if (
             (str_starts_with($prefix, "'") && str_ends_with($prefix, "'"))
             || (str_starts_with($prefix, '"') && str_ends_with($prefix, '"'))
         ) {
-            $prefix = substr($prefix, 1, -1);
+            return substr($prefix, 1, -1);
         }
 
-        return StringHelper::strToUpper($prefix);
+        return $prefix;
     }
 
     /**
@@ -1490,7 +1496,9 @@ class Calculation extends CalculationLocale
                                 $val = $startSheet . '!' . $val;
                             }
                         } elseif ($startSheet !== null && $startSheet !== '') {
-                            if (self::normalizeWorksheetPrefix($startSheet) !== self::normalizeWorksheetPrefix($matches[2])) {
+                            $startTitle = self::unquoteWorksheetPrefix($startSheet);
+                            $endTitle = self::unquoteWorksheetPrefix($matches[2]);
+                            if (StringHelper::strToUpper($startTitle) !== StringHelper::strToUpper($endTitle)) {
                                 return $this->raiseFormulaError('3D Range references are not yet supported');
                             }
                             // Use the same spelling at both ends for the range evaluator.
@@ -2198,12 +2206,11 @@ class Calculation extends CalculationLocale
                         $cellRef = $matches[6] . $matches[7] . ':' . $matches[self::$matchIndex9] . $matches[self::$matchIndex10];
                         $matches[2] = (string) $matches[2];
                         if ($matches[2] > '') {
-                            $matches[2] = trim($matches[2], "\"'");
+                            $matches[2] = self::unquoteWorksheetPrefix($matches[2]);
                             if ((str_contains($matches[2], '[')) || (str_contains($matches[2], ']'))) {
                                 //    It's a Reference to an external spreadsheet (not currently supported)
                                 return $this->raiseFormulaError('Unable to access External Workbook');
                             }
-                            $matches[2] = trim($matches[2], "\"'");
                             $this->debugLog->writeDebugLog('Evaluating Cell Range %s in worksheet %s', $cellRef, $matches[2]);
                             if ($pCellParent !== null && $this->spreadsheet !== null) {
                                 $cellValue = $this->extractCellRange($cellRef, $this->spreadsheet->getSheetByName($matches[2]), false);
@@ -2230,7 +2237,7 @@ class Calculation extends CalculationLocale
                         $cellRef = $matches[6] . $matches[7];
                         $matches[2] = (string) $matches[2];
                         if ($matches[2] > '') {
-                            $matches[2] = trim($matches[2], "\"'");
+                            $matches[2] = self::unquoteWorksheetPrefix($matches[2]);
                             if ((str_contains($matches[2], '[')) || (str_contains($matches[2], ']'))) {
                                 //    It's a Reference to an external spreadsheet (not currently supported)
                                 return $this->raiseFormulaError('Unable to access External Workbook');
@@ -2249,7 +2256,10 @@ class Calculation extends CalculationLocale
                                     $cellValue = $this->extractCellRange($cellRef, $this->spreadsheet->getSheetByName($matches[2]), false);
                                     $cell->attach($pCellParent);
                                 } else {
-                                    $cellRef = ($cellSheet !== null) ? "'{$matches[2]}'!{$cellRef}" : $cellRef;
+                                    // ANCHORARRAY resolves its argument by reference. Keep a missing sheet distinct from the current one.
+                                    if ($cellSheet !== null || $this->processingAnchorArray) {
+                                        $cellRef = self::qualifyReference($matches[2], $cellRef);
+                                    }
                                     $cellValue = ($cellSheet !== null) ? null : ExcelError::REF();
                                 }
                             } else {
@@ -2777,7 +2787,7 @@ class Calculation extends CalculationLocale
 
             // Extract range
             $aReferences = Coordinate::extractAllCellReferencesInRange($range);
-            $range = "'" . $worksheetName . "'" . '!' . $range;
+            $range = self::qualifyReference($worksheetName, $range);
             $currentCol = '';
             $currentRow = 0;
             if (!isset($aReferences[1])) {
