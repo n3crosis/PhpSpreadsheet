@@ -658,8 +658,6 @@ class Calculation extends CalculationLocale
             if (count($this->formulaTokenCache) >= $this->formulaTokenCacheMaxSize) {
                 $this->formulaTokenCache = [];
             }
-            // Cache key is the original formula string (before ANCHORARRAY transformation)
-            // to ensure consistent lookup regardless of internal transformations.
             $this->formulaTokenCache[$originalFormula] = $result;
         }
 
@@ -1198,6 +1196,20 @@ class Calculation extends CalculationLocale
         . ')+' // one or more occurrences
         . '\s*[)])/i'; // optional whitespace, end paren
 
+    // Prefixes here have already had doubled quotes decoded. Remove only
+    // the enclosing pair, preserving any quotes in the worksheet title.
+    private static function normalizeWorksheetPrefix(string $prefix): string
+    {
+        if (
+            (str_starts_with($prefix, "'") && str_ends_with($prefix, "'"))
+            || (str_starts_with($prefix, '"') && str_ends_with($prefix, '"'))
+        ) {
+            $prefix = substr($prefix, 1, -1);
+        }
+
+        return StringHelper::strToUpper($prefix);
+    }
+
     /**
      * @return array<int, mixed>|false
      */
@@ -1215,11 +1227,6 @@ class Calculation extends CalculationLocale
         }
 
         $oldFormula = $formula;
-        $formula = Preg::replaceCallback(
-            self::CALCULATION_REGEXP_CELLREF_SPILL,
-            fn (array $matches) => 'ANCHORARRAY(' . substr($matches[0], 0, -1) . ')',
-            $formula
-        );
         $formula = Preg::replaceCallback(self::UNIONABLE_COMMAS, $this->unionForComma(...), $formula);
         if ($oldFormula !== $formula) {
             $this->debugLog->writeDebugLog('Reformulated as %s', $formula);
@@ -1457,50 +1464,53 @@ class Calculation extends CalculationLocale
                     }
                     $stack->push('Brace', '(');
                 } elseif (preg_match('/^' . self::CALCULATION_REGEXP_CELLREF . '$/miu', $val, $matches)) {
+                    // Only the enclosing quote character is escaped by doubling it in a sheet name.
+                    $quote = $matches[2][0] ?? '';
+                    if ($quote === "'" || $quote === '"') {
+                        $matches[2] = str_replace($quote . $quote, $quote, $matches[2]);
+                        $val = $matches[2] . '!' . substr($val, strlen($matches[1]));
+                    }
                     //    Watch for this case-change when modifying to allow cell references in different worksheets...
                     //    Should only be applied to the actual cell column, not the worksheet name
                     //    If the last entry on the stack was a : operator, then we have a cell range reference
                     $testPrevOp = $stack->last(1);
                     if ($testPrevOp !== null && $testPrevOp['value'] === ':') {
-                        //    If we have a worksheet reference, then we're playing with a 3D reference
+                        $rangeStartCellRef = $output[count($output) - 1]['value'] ?? '';
+                        if ($rangeStartCellRef === ':') {
+                            // Do we have chained range operators?
+                            $rangeStartCellRef = $output[count($output) - 2]['value'] ?? '';
+                        }
+                        /** @var string $rangeStartCellRef */
+                        preg_match('/^' . self::CALCULATION_REGEXP_CELLREF . '$/miu', $rangeStartCellRef, $rangeStartMatches);
+                        $startSheet = $rangeStartMatches[2] ?? null;
                         if ($matches[2] === '') {
-                            //    Otherwise, we 'inherit' the worksheet reference from the start cell reference
-                            //    The start of the cell range reference should be the last entry in $output
-                            $rangeStartCellRef = $output[count($output) - 1]['value'] ?? '';
-                            if ($rangeStartCellRef === ':') {
-                                // Do we have chained range operators?
-                                $rangeStartCellRef = $output[count($output) - 2]['value'] ?? '';
-                            }
-                            /** @var string $rangeStartCellRef */
-                            preg_match('/^' . self::CALCULATION_REGEXP_CELLREF . '$/miu', $rangeStartCellRef, $rangeStartMatches);
-                            if (array_key_exists(2, $rangeStartMatches)) {
-                                if ($rangeStartMatches[2] > '') {
-                                    $val = $rangeStartMatches[2] . '!' . $val;
-                                }
-                            } else {
+                            if ($startSheet === null) {
                                 $val = ExcelError::REF();
+                            } elseif ($startSheet !== '') {
+                                $val = $startSheet . '!' . $val;
                             }
-                        } else {
-                            $rangeStartCellRef = $output[count($output) - 1]['value'] ?? '';
-                            if ($rangeStartCellRef === ':') {
-                                // Do we have chained range operators?
-                                $rangeStartCellRef = $output[count($output) - 2]['value'] ?? '';
-                            }
-                            /** @var string $rangeStartCellRef */
-                            preg_match('/^' . self::CALCULATION_REGEXP_CELLREF . '$/miu', $rangeStartCellRef, $rangeStartMatches);
-                            if (isset($rangeStartMatches[2]) && $rangeStartMatches[2] !== $matches[2]) {
+                        } elseif ($startSheet !== null && $startSheet !== '') {
+                            if (self::normalizeWorksheetPrefix($startSheet) !== self::normalizeWorksheetPrefix($matches[2])) {
                                 return $this->raiseFormulaError('3D Range references are not yet supported');
                             }
+                            // Use the same spelling at both ends for the range evaluator.
+                            $val = $startSheet . '!' . substr($val, strlen($matches[2]) + 1);
                         }
                     } elseif (!str_contains($val, '!') && $pCellParent !== null) {
                         $worksheet = $pCellParent->getTitle();
                         $val = "'{$worksheet}'!{$val}";
                     }
-                    // unescape any apostrophes or double quotes in worksheet name
-                    $val = str_replace(["''", '""'], ["'", '"'], $val);
                     $outputItem = $stack->getStackItem('Cell Reference', $val, $val);
 
                     $output[] = $outputItem;
+                    if (($formula[$index + $length] ?? '') === '#') {
+                        // Lower the spill operator only after the tokenizer has
+                        // recognized the complete reference, including its sheet.
+                        $output[] = $stack->getStackItem('Operand Count for Function ANCHORARRAY()', 1);
+                        $stack->push('Function', 'ANCHORARRAY(');
+                        $output[] = $stack->pop();
+                        ++$length;
+                    }
                 } elseif (preg_match('/^' . self::CALCULATION_REGEXP_STRUCTURED_REFERENCE . '$/miu', $val, $matches)) {
                     try {
                         $structuredReference = Operands\StructuredReference::fromParser($formula, $index, $matches);
