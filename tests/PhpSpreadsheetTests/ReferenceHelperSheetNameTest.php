@@ -32,6 +32,8 @@ class ReferenceHelperSheetNameTest extends TestCase
     {
         return [
             'quoted space' => ['Sheet 1', 'Sheet 1', true],
+            'embedded separator' => ['Sales!A1', 'Sales!A1', true],
+            'apostrophe before separator' => ["O'!Brien", "O'!Brien", true],
             'escaped apostrophes' => ["O'Brien's", "O'Brien's", true],
             'ASCII case' => ['Sheet1', 'SHEET1', false],
             'Unicode case' => ['Résumé', 'RÉSUMÉ', true],
@@ -55,6 +57,37 @@ class ReferenceHelperSheetNameTest extends TestCase
             self::assertSame($destination . '!' . $to, $this->update($source . '!' . $from, $title, 1, 1));
             self::assertSame($source . '!' . $from, $this->update($source . '!' . $from, 'Unrelated', 1, 1));
         }
+    }
+
+    public function testShiftAcrossWorksheets(): void
+    {
+        $formula = "=SUM('Sales!A1'!B2:C3,'Sales!A1'!MyName,'Sales!A1'!A:B,'Sales!A1'!1:2)+@'Sales!A1'!B2+{'Sales!A1'!B2}";
+        $expected = "=SUM('Sales!A1'!C3:D4,'Sales!A1'!MyName,'Sales!A1'!B:C,'Sales!A1'!2:3)+@'Sales!A1'!C3+{'Sales!A1'!C3}";
+        $literal = "+INDIRECT(\"'Sales!A1'!B2\")";
+        self::assertSame($expected . $literal, ReferenceHelper::getInstance()->updateFormulaReferencesAnyWorksheet($formula . $literal, 1, 1));
+    }
+
+    public function testRenameOnlyCompleteSheetNames(): void
+    {
+        $book = new Spreadsheet();
+        $sales = $book->getActiveSheet()->setTitle('Sales');
+        $quarter = $book->createSheet()->setTitle('Sales!Q1');
+        $quarter->setCellValue('C1', "=Sales!A1+'Sales!Q1'!A1");
+        $quarter->setCellValue('C2', "=@Sales!A1:A3+@'Sales'!A1:A3");
+        $quarter->setCellValue('C3', "=@'Sales!Q1'!B2");
+        $sales->setTitle('Revenue');
+        self::assertSame("=Revenue!A1+'Sales!Q1'!A1", $quarter->getCell('C1')->getValue());
+        self::assertSame("=@Revenue!A1:A3+@'Revenue'!A1:A3", $quarter->getCell('C2')->getValue());
+        self::assertSame("=@'Sales!Q1'!B2", $quarter->getCell('C3')->getValue());
+        $sales->setTitle("O'!Brien");
+        self::assertSame("='O''!Brien'!A1+'Sales!Q1'!A1", $quarter->getCell('C1')->getValue());
+        self::assertSame("=@'O''!Brien'!A1:A3+@'O''!Brien'!A1:A3", $quarter->getCell('C2')->getValue());
+        $sales->setTitle('Sales!Q2');
+        self::assertSame("='Sales!Q2'!A1+'Sales!Q1'!A1", $quarter->getCell('C1')->getValue());
+        self::assertSame("=@'Sales!Q2'!A1:A3+@'Sales!Q2'!A1:A3", $quarter->getCell('C2')->getValue());
+        $quarter->setTitle('Sales!Q3');
+        self::assertSame("=@'Sales!Q3'!B2", $quarter->getCell('C3')->getValue());
+        $book->disconnectWorksheets();
     }
 
     public function testRowInsertionWithQuotesInSheetTitle(): void
