@@ -7,9 +7,29 @@ use PhpOffice\PhpSpreadsheet\Calculation\Functions;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
 use PhpOffice\PhpSpreadsheet\Calculation\Statistical;
 use PhpOffice\PhpSpreadsheet\Cell\Cell;
+use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 
 class Subtotal
 {
+    /**
+     * Resolve the target worksheet, row, and column encoded in a flattened SUBTOTAL argument key.
+     * Cross-sheet references are prefixed with a bracketed worksheet title (`0.[Sheet].3.A`),
+     * while local references use `0.3.A`.
+     *
+     * @return array{?Worksheet, string, string}
+     */
+    private static function resolveTargetCell(Worksheet $defaultWorksheet, int|string $index): array
+    {
+        $indexString = (string) $index;
+        if (preg_match('/^\d+\.\[([^\[\]]+)\]\.(\d+)\.([A-Z]+)$/i', $indexString, $matches) === 1) {
+            return [$defaultWorksheet->getParent()?->getSheetByName($matches[1]), $matches[2], $matches[3]];
+        }
+
+        $explodeArray = explode('.', $indexString);
+
+        return [$defaultWorksheet, $explodeArray[1] ?? '', $explodeArray[2] ?? ''];
+    }
+
     /**
      * @param mixed[] $args
      *
@@ -17,16 +37,17 @@ class Subtotal
      */
     protected static function filterHiddenArgs(Cell $cellReference, array $args): array
     {
+        $worksheet = $cellReference->getWorksheet();
+
         return array_filter(
             $args,
-            function ($index) use ($cellReference) {
-                $explodeArray = explode('.', $index);
-                $row = $explodeArray[1] ?? '';
-                if (!is_numeric($row)) {
+            function ($index) use ($worksheet): bool {
+                [$targetWorksheet, $row] = self::resolveTargetCell($worksheet, $index);
+                if (!is_numeric($row) || $targetWorksheet === null) {
                     return true;
                 }
 
-                return $cellReference->getWorksheet()->getRowDimension((int) $row)->getVisible();
+                return $targetWorksheet->getRowDimension((int) $row)->getVisible();
             },
             ARRAY_FILTER_USE_KEY
         );
@@ -39,13 +60,17 @@ class Subtotal
      */
     protected static function filterFilteredArgs(Cell $cellReference, array $args): array
     {
+        $worksheet = $cellReference->getWorksheet();
+
         return array_filter(
             $args,
-            function ($index) use ($cellReference) {
-                $explodeArray = explode('.', $index);
-                $row = $explodeArray[1] ?? '';
+            function ($index) use ($worksheet): bool {
+                [$targetWorksheet, $row] = self::resolveTargetCell($worksheet, $index);
+                if (!is_numeric($row) || $targetWorksheet === null) {
+                    return true;
+                }
 
-                return is_numeric($row) ? ($cellReference->getWorksheet()->getRowDimension((int) $row)->getVisibleAfterFilter()) : true;
+                return $targetWorksheet->getRowDimension((int) $row)->getVisibleAfterFilter();
             },
             ARRAY_FILTER_USE_KEY
         );
@@ -58,19 +83,20 @@ class Subtotal
      */
     protected static function filterFormulaArgs(Cell $cellReference, array $args): array
     {
+        $worksheet = $cellReference->getWorksheet();
+
         return array_filter(
             $args,
-            function ($index) use ($cellReference): bool {
-                $explodeArray = explode('.', $index);
-                $row = $explodeArray[1] ?? '';
-                $column = $explodeArray[2] ?? '';
+            function ($index) use ($worksheet): bool {
+                [$targetWorksheet, $row, $column] = self::resolveTargetCell($worksheet, $index);
                 $retVal = true;
-                if ($cellReference->getWorksheet()->cellExists($column . $row)) {
+                if ($targetWorksheet !== null && $column !== '' && $row !== '' && $targetWorksheet->cellExists($column . $row)) {
                     //take this cell out if it contains the SUBTOTAL or AGGREGATE functions in a formula
-                    $isFormula = $cellReference->getWorksheet()->getCell($column . $row)->isFormula();
+                    $targetCell = $targetWorksheet->getCell($column . $row);
+                    $isFormula = $targetCell->isFormula();
                     $cellFormula = !preg_match(
                         '/^=.*\b(SUBTOTAL|AGGREGATE)\s*\(/i',
-                        $cellReference->getWorksheet()->getCell($column . $row)->getValueString()
+                        $targetCell->getValueString()
                     );
 
                     $retVal = !$isFormula || $cellFormula;

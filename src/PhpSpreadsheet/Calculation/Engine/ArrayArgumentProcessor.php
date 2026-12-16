@@ -9,6 +9,26 @@ class ArrayArgumentProcessor
 {
     private static ArrayArgumentHelper $arrayArgumentHelper;
 
+    private static int $singleCellUnwrapDepth = 0;
+
+    public static function resetSingleCellUnwrapDepth(): void
+    {
+        self::$singleCellUnwrapDepth = 0;
+    }
+
+    public static function consumeSingleCellUnwrapDepth(): int
+    {
+        $depth = self::$singleCellUnwrapDepth;
+        self::$singleCellUnwrapDepth = 0;
+
+        return $depth;
+    }
+
+    public static function setSingleCellUnwrapDepth(int $depth): void
+    {
+        self::$singleCellUnwrapDepth = $depth;
+    }
+
     /** @return mixed[] */
     public static function processArguments(
         ArrayArgumentHelper $arrayArgumentHelper,
@@ -18,13 +38,19 @@ class ArrayArgumentProcessor
         self::$arrayArgumentHelper = $arrayArgumentHelper;
 
         if (self::$arrayArgumentHelper->hasArrayArgument() === false) {
-            return [$method(...$arguments)];
+            $shouldUnwrap = self::$arrayArgumentHelper->collapsedOnlySingleCellRefArrays();
+            $result = [$method(...$arguments)];
+            self::$singleCellUnwrapDepth = $shouldUnwrap ? 1 : 0;
+
+            return $result;
         }
 
         if (self::$arrayArgumentHelper->arrayArguments() === 1) {
             $nthArgument = self::$arrayArgumentHelper->getFirstArrayArgumentNumber();
+            $result = self::evaluateNthArgumentAsArray($method, $nthArgument, ...$arguments);
+            self::$singleCellUnwrapDepth = 0;
 
-            return self::evaluateNthArgumentAsArray($method, $nthArgument, ...$arguments);
+            return $result;
         }
 
         $singleRowVectorIndex = self::$arrayArgumentHelper->getSingleRowVector();
@@ -32,7 +58,10 @@ class ArrayArgumentProcessor
 
         if ($singleRowVectorIndex !== null && $singleColumnVectorIndex !== null) {
             // Basic logic for a single row vector and a single column vector
-            return self::evaluateVectorPair($method, $singleRowVectorIndex, $singleColumnVectorIndex, ...$arguments);
+            $result = self::evaluateVectorPair($method, $singleRowVectorIndex, $singleColumnVectorIndex, ...$arguments);
+            self::$singleCellUnwrapDepth = 0;
+
+            return $result;
         }
 
         $matrixPair = self::$arrayArgumentHelper->getMatrixPair();
@@ -44,15 +73,23 @@ class ArrayArgumentProcessor
                     && self::$arrayArgumentHelper->isVector($matrixPair[1]) === true)
             ) {
                 // Logic for a matrix and a vector (row or column)
-                return self::evaluateVectorMatrixPair($method, $matrixPair, ...$arguments);
+                $result = self::evaluateVectorMatrixPair($method, $matrixPair, ...$arguments);
+                self::$singleCellUnwrapDepth = 0;
+
+                return $result;
             }
 
             // Logic for matrix/matrix, column vector/column vector or row vector/row vector
-            return self::evaluateMatrixPair($method, $matrixPair, ...$arguments);
+            $result = self::evaluateMatrixPair($method, $matrixPair, ...$arguments);
+            self::$singleCellUnwrapDepth = 0;
+
+            return $result;
         }
 
         // Still need to work out the logic for more than two array arguments,
         // For the moment, we're throwing an Exception when we initialise the ArrayArgumentHelper
+        self::$singleCellUnwrapDepth = 0;
+
         return ['#VALUE!'];
     }
 

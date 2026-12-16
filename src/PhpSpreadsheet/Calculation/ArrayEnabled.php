@@ -14,13 +14,13 @@ trait ArrayEnabled
     /**
      * @param mixed[] $arguments
      */
-    private static function initialiseHelper(array $arguments): void
+    private static function initialiseHelper(array $arguments, ?int $ignoredIndex = null): void
     {
         if (self::$initializationNeeded === true) {
             self::$arrayArgumentHelper = new ArrayArgumentHelper();
             self::$initializationNeeded = false;
         }
-        self::$arrayArgumentHelper->initialise($arguments);
+        self::$arrayArgumentHelper->initialise($arguments, $ignoredIndex);
     }
 
     /**
@@ -34,10 +34,12 @@ trait ArrayEnabled
      */
     protected static function evaluateSingleArgumentArray(callable $method, array $values): array
     {
+        $isSingleCellRef = Calculation::isSingleCellReferenceArray($values);
         $result = [];
         foreach ($values as $value) {
             $result[] = $method($value);
         }
+        ArrayArgumentProcessor::setSingleCellUnwrapDepth($isSingleCellRef ? 2 : 0);
 
         return $result;
     }
@@ -124,7 +126,7 @@ trait ArrayEnabled
         $ignoreArgument = array_slice($arguments, $ignore, 1);
         $trailingArguments = array_slice($arguments, $ignore + 1);
 
-        self::initialiseHelper(array_merge($leadingArguments, [[null]], $trailingArguments));
+        self::initialiseHelper(array_merge($leadingArguments, [[null]], $trailingArguments), $ignore);
         $arguments = self::$arrayArgumentHelper->arguments();
 
         array_splice($arguments, $ignore, 1, $ignoreArgument);

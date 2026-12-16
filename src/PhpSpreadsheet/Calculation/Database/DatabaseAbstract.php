@@ -193,6 +193,9 @@ abstract class DatabaseAbstract
                 return "[{$type}:{$criterionName}]{$ifCondition}";
             }
         }
+        if (preg_match('/^(?:=|<>)(?<operand>.+)$/s', $ifCondition, $eqMatches) === 1 && is_numeric($eqMatches['operand'])) {
+            return "[NE:{$criterionName}]{$ifCondition}";
+        }
 
         return "[:{$criterionName}]{$ifCondition}";
     }
@@ -247,7 +250,11 @@ abstract class DatabaseAbstract
             if (is_string($dataValue)) {
                 $dataValue = Calculation::wrapResult(strtoupper($dataValue));
             }
-            $dataValue = StringHelper::convertToString($dataValue);
+            if (is_float($dataValue) && is_finite($dataValue)) {
+                $dataValue = $dataValue === 0.0 ? '0' : sprintf('%.17H', $dataValue);
+            } else {
+                $dataValue = StringHelper::convertToString($dataValue);
+            }
         }
 
         $value = $dataValues[$key];
@@ -258,6 +265,20 @@ abstract class DatabaseAbstract
                     ? str_replace($placeholder, $dataValue, $conditions)
                     : (string) preg_replace('/' . preg_quote($placeholder, '/') . '(?:<=|>=|<|>)(?:"(?:[^"]|"")*"|[^,)]*)/', 'FALSE', $conditions);
             }
+        }
+
+        $numericEqPlaceholder = "[NE:{$criterion}]";
+        if (str_contains($conditions, $numericEqPlaceholder)) {
+            $numericEqValue = $dataValue;
+            if (is_string($value) && is_numeric($value)) {
+                $coerced = 0 + $value;
+                if (is_int($coerced)) {
+                    $numericEqValue = (string) $coerced;
+                } elseif (is_finite($coerced)) {
+                    $numericEqValue = $coerced === 0.0 ? '0' : sprintf('%.17H', $coerced);
+                }
+            }
+            $conditions = str_replace($numericEqPlaceholder, $numericEqValue, $conditions);
         }
 
         return str_replace('[:' . $criterion . ']', $dataValue, $conditions);

@@ -175,14 +175,21 @@ class Functions
                 $condition = Calculation::wrapResult(strtoupper($condition));
             }
 
-            return str_replace('""""', '""', '=' . StringHelper::convertToString($condition));
+            $formattedCondition = (is_float($condition) && is_finite($condition))
+                ? ($condition === 0.0 ? '0' : sprintf('%.17H', $condition))
+                : StringHelper::convertToString($condition);
+
+            return str_replace('""""', '""', '=' . $formattedCondition);
         }
         $operator = $operand = '';
         if (1 === preg_match('/(=|<[>=]?|>=?)(.*)/', $condition, $matches)) {
             [, $operator, $operand] = $matches;
         }
 
-        $operand = (string) self::operandSpecialHandling($operand);
+        $handledOperand = self::operandSpecialHandling($operand);
+        $operand = (is_float($handledOperand) && is_finite($handledOperand))
+            ? ($handledOperand === 0.0 ? '0' : sprintf('%.17H', $handledOperand))
+            : StringHelper::convertToString($handledOperand);
         if (is_numeric(trim($operand, '"'))) {
             $operand = trim($operand, '"');
         } elseif (!is_numeric($operand) && $operand !== 'FALSE' && $operand !== 'TRUE') {

@@ -12,5 +12,5 @@ return [
     [38.1, 5.7, '', 30, 2.4], // error if entered in formula, but not in cell
     [38.1, 5.7, null, 30, 2.4],
     [38.1, 5.7, false, 30, 2.4],
-    [39.1, 5.7, true, 30, 2.4],
+    [38.1, 5.7, true, 30, 2.4], // boolean in cell range is ignored in Excel (counted as 1 if literal)
 ];

@@ -33,6 +33,9 @@ Some earlier branches remain supported and security fixes are applied to them; i
 
 ### Fixed
 
+- `MOD()` returns `+0.0` for exact negative/positive multiples (such as `MOD(-6, 3)` and `MOD(6, -3)`) instead of the divisor.
+- `SUM()`, `PRODUCT()`, and `GEOMEAN()` ignore text (including numeric text) and Excel-mode booleans in cell references and arrays (while still including referenced booleans in OpenOffice mode and coercing direct scalar arguments), and `PRODUCT()` returns `0.0` when given no numeric inputs.
+- Binary comparisons rank numeric strings as text, apply transitive Excel word-sort hyphen collation (`"2a" < "5" < "-5"`), preserve numeric-string matching for `=`/`<>` criteria in `COUNTIF`/`SUMIF`/`AVERAGEIF`/`D*`, and compare floats at 15 significant digits instead of with a fixed `1e-13` absolute epsilon.
 - `EDATE()` and `EOMONTH()` truncate a negative fraction of months towards 0, as Excel does, so `EDATE(DATE(2024,1,15),-1.9)` moves back one month instead of two. [PR #5204](https://github.com/PHPOffice/PhpSpreadsheet/pull/5204)
 - `WEEKDAY()` accepts return types 11 to 17, which number the days from 1 starting on Monday to Sunday respectively, instead of returning `#NUM!`. [PR #5203](https://github.com/PHPOffice/PhpSpreadsheet/pull/5203)
 - `UNICHAR()` of a surrogate code point (55296 to 57343) returns `#N/A`, as in Excel, instead of an empty string. [PR #5202](https://github.com/PHPOffice/PhpSpreadsheet/pull/5202)

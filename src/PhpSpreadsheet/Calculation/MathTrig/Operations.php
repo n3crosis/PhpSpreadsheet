@@ -5,6 +5,7 @@ namespace PhpOffice\PhpSpreadsheet\Calculation\MathTrig;
 use PhpOffice\PhpSpreadsheet\Calculation\ArrayEnabled;
 use PhpOffice\PhpSpreadsheet\Calculation\Exception;
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
+use PhpOffice\PhpSpreadsheet\Calculation\Information\ErrorValue;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
 
 class Operations
@@ -37,14 +38,15 @@ class Operations
             return $e->getMessage();
         }
 
-        if (($dividend < 0.0) && ($divisor > 0.0)) {
-            return $divisor - fmod(abs($dividend), $divisor);
+        $remainder = fmod($dividend, $divisor);
+        if ($remainder == 0.0) {
+            return 0.0;
         }
-        if (($dividend > 0.0) && ($divisor < 0.0)) {
-            return $divisor + fmod($dividend, abs($divisor));
+        if (($dividend < 0.0 && $divisor > 0.0) || ($dividend > 0.0 && $divisor < 0.0)) {
+            return $remainder + $divisor;
         }
 
-        return fmod($dividend, $divisor);
+        return $remainder;
     }
 
     /**
@@ -98,25 +100,34 @@ class Operations
      */
     public static function product(mixed ...$args): string|float
     {
-        $args = array_filter(
-            Functions::flattenArray($args),
-            fn ($value): bool => $value !== null
-        );
-
-        // Return value
-        $returnValue = (count($args) === 0) ? 0.0 : 1.0;
+        $returnValue = 1.0;
+        $hasNumericValue = false;
+        $includeRefBooleans = Functions::getCompatibilityMode() === Functions::COMPATIBILITY_OPENOFFICE;
 
         // Loop through arguments
-        foreach ($args as $arg) {
-            // Is it a numeric value?
-            if (is_numeric($arg)) {
+        foreach (Helpers::flattenArgsWithOrigin($args) as [$arg, $isLiteral]) {
+            if (is_string($arg) && ErrorValue::isError($arg, true)) {
+                return $arg;
+            }
+            if (is_int($arg) || is_float($arg)) {
                 $returnValue *= $arg;
-            } else {
-                return ExcelError::throwError($arg);
+                $hasNumericValue = true;
+            } elseif (is_bool($arg)) {
+                if ($isLiteral || $includeRefBooleans) {
+                    $returnValue *= (int) $arg;
+                    $hasNumericValue = true;
+                }
+            } elseif ($isLiteral && is_string($arg)) {
+                if (is_numeric($arg)) {
+                    $returnValue *= (0 + $arg);
+                    $hasNumericValue = true;
+                } else {
+                    return ExcelError::VALUE();
+                }
             }
         }
 
-        return (float) $returnValue;
+        return ($hasNumericValue && $returnValue != 0.0) ? (float) $returnValue : 0.0;
     }
 
     /**

@@ -78,6 +78,43 @@ class Helpers
     }
 
     /**
+     * Flatten variadic arguments to arbitrary depth while recording whether each leaf
+     * came from a direct scalar argument (true) or from an array / cell reference (false).
+     *
+     * @param array<int|string, mixed> $args
+     *
+     * @return list<array{mixed, bool}>
+     */
+    public static function flattenArgsWithOrigin(array $args): array
+    {
+        $result = [];
+        foreach ($args as $key => $arg) {
+            if (is_array($arg)) {
+                self::collectArrayLeaves($arg, $result);
+            } else {
+                $result[] = [$arg, Functions::isValue($key)];
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param array<mixed> $array
+     * @param list<array{mixed, bool}> $result
+     */
+    private static function collectArrayLeaves(array $array, array &$result): void
+    {
+        foreach ($array as $item) {
+            if (is_array($item)) {
+                self::collectArrayLeaves($item, $result);
+            } else {
+                $result[] = [$item, false];
+            }
+        }
+    }
+
+    /**
      * Confirm number != 0.
      */
     public static function validateNotZero(float|int $number): void

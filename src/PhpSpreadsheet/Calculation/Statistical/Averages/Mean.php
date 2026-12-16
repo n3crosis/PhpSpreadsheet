@@ -3,6 +3,7 @@
 namespace PhpOffice\PhpSpreadsheet\Calculation\Statistical\Averages;
 
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
+use PhpOffice\PhpSpreadsheet\Calculation\Information\ErrorValue;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
 use PhpOffice\PhpSpreadsheet\Calculation\MathTrig;
 use PhpOffice\PhpSpreadsheet\Calculation\Statistical\Averages;
@@ -25,17 +26,42 @@ class Mean
      */
     public static function geometric(mixed ...$args): float|int|string
     {
-        $aArgs = Functions::flattenArray($args);
+        $includeRefBooleans = Functions::getCompatibilityMode() === Functions::COMPATIBILITY_OPENOFFICE;
+        $values = [];
 
-        $aMean = MathTrig\Operations::product($aArgs);
-        if (is_numeric($aMean) && ($aMean > 0)) {
-            $aCount = Counts::COUNT($aArgs);
-            if (Minimum::min($aArgs) > 0) {
-                return $aMean ** (1 / $aCount);
+        foreach (MathTrig\Helpers::flattenArgsWithOrigin($args) as [$arg, $isLiteral]) {
+            if (is_string($arg) && ErrorValue::isError($arg, true)) {
+                return $arg;
+            }
+            if (is_int($arg) || is_float($arg)) {
+                $values[] = (float) $arg;
+            } elseif (is_bool($arg)) {
+                if ($isLiteral || $includeRefBooleans) {
+                    $values[] = (float) (int) $arg;
+                }
+            } elseif ($isLiteral && is_string($arg)) {
+                if (is_numeric($arg)) {
+                    $values[] = (float) (0 + $arg);
+                } else {
+                    return ExcelError::VALUE();
+                }
             }
         }
 
-        return ExcelError::NAN();
+        $count = count($values);
+        if ($count === 0) {
+            return ExcelError::NAN();
+        }
+
+        $logSum = 0.0;
+        foreach ($values as $value) {
+            if ($value <= 0.0 || !is_finite($value)) {
+                return ExcelError::NAN();
+            }
+            $logSum += log($value);
+        }
+
+        return exp($logSum / $count);
     }
 
     /**

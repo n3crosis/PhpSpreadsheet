@@ -2,6 +2,7 @@
 
 namespace PhpOffice\PhpSpreadsheet\Calculation\Engine;
 
+use PhpOffice\PhpSpreadsheet\Calculation\Calculation;
 use PhpOffice\PhpSpreadsheet\Calculation\Exception;
 
 class ArrayArgumentHelper
@@ -19,23 +20,46 @@ class ArrayArgumentHelper
     /** @var int[] */
     protected array $columns;
 
+    private bool $collapsedOnlySingleCellRefArrays = false;
+
     /** @param mixed[] $arguments */
-    public function initialise(array $arguments): void
+    public function initialise(array $arguments, ?int $ignoredIndex = null): void
     {
         $keys = array_keys($arguments);
         $this->indexStart = (int) array_shift($keys);
         $this->rows = $this->rows($arguments);
         $this->columns = $this->columns($arguments);
 
+        $hasSingleCellRefArray = false;
+        $hasOtherArray = false;
+        foreach ($arguments as $index => $argument) {
+            if ($index === $ignoredIndex) {
+                continue;
+            }
+            if (is_array($argument)) {
+                if (Calculation::isSingleCellReferenceArray($argument)) {
+                    $hasSingleCellRefArray = true;
+                } else {
+                    $hasOtherArray = true;
+                }
+            }
+        }
+
         $this->argumentCount = count($arguments);
         $this->arguments = $this->flattenSingleCellArrays($arguments, $this->rows, $this->columns);
 
         $this->rows = $this->rows($arguments);
         $this->columns = $this->columns($arguments);
+        $this->collapsedOnlySingleCellRefArrays = $hasSingleCellRefArray && !$hasOtherArray && !$this->hasArrayArgument();
 
         if ($this->arrayArguments() > 2) {
             throw new Exception('Formulae with more than two array arguments are not supported');
         }
+    }
+
+    public function collapsedOnlySingleCellRefArrays(): bool
+    {
+        return $this->collapsedOnlySingleCellRefArrays;
     }
 
     /** @return mixed[] */

@@ -48,6 +48,46 @@ return [
         2.5,
         1.3,
     ],
+    'exact negative dividend multiple' => [
+        0.0,
+        -6,
+        3,
+    ],
+    'exact positive dividend negative divisor multiple' => [
+        0.0,
+        6,
+        -3,
+    ],
+    'exact negative dividend negative divisor multiple' => [
+        0.0,
+        -6,
+        -3,
+    ],
+    'zero dividend negative divisor' => [
+        0.0,
+        0,
+        -3,
+    ],
+    'exact float negative multiple' => [
+        0.0,
+        -7.5,
+        2.5,
+    ],
+    'exact float positive dividend negative divisor multiple' => [
+        0.0,
+        7.5,
+        -2.5,
+    ],
+    'float negative dividend positive divisor' => [
+        0.1,
+        -2.5,
+        1.3,
+    ],
+    'float positive dividend negative divisor' => [
+        -0.1,
+        2.5,
+        -1.3,
+    ],
     [
         '#VALUE!', // had been 0, which was wrong
         '',
