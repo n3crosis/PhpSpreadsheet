@@ -64,11 +64,9 @@ class ArrayArgumentProcessor
     private static function evaluateVectorMatrixPair(callable $method, array $matrixIndexes, mixed ...$arguments): array
     {
         $matrix2 = array_pop($matrixIndexes) ?? throw new Exception('empty array 2');
-        /** @var mixed[][] $matrixValues2 */
-        $matrixValues2 = $arguments[$matrix2];
+        $matrixValues2 = self::normalizeMatrixValues($arguments[$matrix2]);
         $matrix1 = array_pop($matrixIndexes) ?? throw new Exception('empty array 1');
-        /** @var mixed[][] $matrixValues1 */
-        $matrixValues1 = $arguments[$matrix1];
+        $matrixValues1 = self::normalizeMatrixValues($arguments[$matrix1]);
 
         /** @var non-empty-array<int> */
         $matrix12 = [$matrix1, $matrix2];
@@ -110,17 +108,15 @@ class ArrayArgumentProcessor
     {
         /** @var int|string */
         $matrix2 = array_pop($matrixIndexes);
-        /** @var mixed[][] $matrixValues2 */
-        $matrixValues2 = $arguments[$matrix2];
+        $matrixValues2 = self::normalizeMatrixValues($arguments[$matrix2]);
         /** @var int|string */
         $matrix1 = array_pop($matrixIndexes);
-        /** @var mixed[][] $matrixValues1 */
-        $matrixValues1 = $arguments[$matrix1];
+        $matrixValues1 = self::normalizeMatrixValues($arguments[$matrix1]);
 
         $result = [];
         foreach ($matrixValues1 as $rowIndex => $row) {
             foreach ($row as $columnIndex => $value1) {
-                if (isset($matrixValues2[$rowIndex][$columnIndex]) === false) {
+                if (!array_key_exists($rowIndex, $matrixValues2) || !array_key_exists($columnIndex, $matrixValues2[$rowIndex])) {
                     continue;
                 }
 
@@ -133,6 +129,25 @@ class ArrayArgumentProcessor
         }
 
         return $result;
+    }
+
+    /** @return array<int, array<int, mixed>> */
+    private static function normalizeMatrixValues(mixed $matrix): array
+    {
+        if (!is_array($matrix)) {
+            return [[$matrix]];
+        }
+        if ($matrix === []) {
+            return [];
+        }
+        if (!is_array(reset($matrix))) {
+            return [array_values($matrix)];
+        }
+
+        return array_values(array_map(
+            static fn (mixed $row): array => is_array($row) ? array_values($row) : [$row],
+            $matrix
+        ));
     }
 
     /** @return mixed[] */

@@ -2,28 +2,97 @@
 
 namespace PhpOffice\PhpSpreadsheet\Calculation\LookupRef;
 
+use PhpOffice\PhpSpreadsheet\Calculation\Functions;
+use PhpOffice\PhpSpreadsheet\Calculation\Information\ErrorValue;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
 
 class Filter
 {
+    private static bool $lastCallUsedIfEmpty = false;
+
+    /** @internal */
+    public static function wasLastCallIfEmpty(): bool
+    {
+        return self::$lastCallUsedIfEmpty;
+    }
+
     public static function filter(mixed $lookupArray, mixed $matchArray, mixed $ifEmpty = null): mixed
     {
+        $hasIfEmpty = func_num_args() >= 3;
+        self::$lastCallUsedIfEmpty = false;
         if (!is_array($lookupArray)) {
             return ExcelError::VALUE();
         }
         /** @var mixed[] $lookupArray */
+        if ($lookupArray !== [] && !is_array(reset($lookupArray))) {
+            $lookupArray = [$lookupArray];
+        }
         if (!is_array($matchArray)) {
-            return ExcelError::VALUE();
+            if (is_string($matchArray) && ErrorValue::isError($matchArray, true)) {
+                return $matchArray;
+            }
+            if (is_bool($matchArray) || is_int($matchArray) || is_float($matchArray)) {
+                $firstRow = reset($lookupArray);
+                $lookupCols = is_array($firstRow) ? count($firstRow) : 0;
+                if (count($lookupArray) === 1 || $lookupCols === 1) {
+                    $matchArray = [[$matchArray]];
+                }
+            }
+            if (!is_array($matchArray)) {
+                return ExcelError::VALUE();
+            }
+        } elseif ($matchArray !== [] && !is_array(reset($matchArray))) {
+            $matchArray = [$matchArray];
+        }
+
+        foreach ($matchArray as $matchRow) {
+            $cells = is_array($matchRow) ? $matchRow : [$matchRow];
+            foreach ($cells as $matchCell) {
+                if (is_string($matchCell)) {
+                    if (ErrorValue::isError($matchCell, true)) {
+                        return $matchCell;
+                    }
+
+                    return ExcelError::VALUE();
+                }
+            }
         }
 
         $matchArray = self::enumerateArrayKeys($matchArray);
+        $lookupRows = count($lookupArray);
+        $firstLookupRow = reset($lookupArray);
+        $lookupCols = is_array($firstLookupRow) ? count($firstLookupRow) : 0;
+        $matchRows = count($matchArray);
+        $firstMatchRow = reset($matchArray);
+        $matchCols = is_array($firstMatchRow) ? count($firstMatchRow) : 0;
+        if (
+            ($matchRows > 1 && $matchCols > 1)
+            || ($matchRows === 1 && $matchCols === 1 && $lookupRows > 1 && $lookupCols > 1)
+        ) {
+            return ExcelError::VALUE();
+        }
 
-        $result = (Matrix::isColumnVector($matchArray))
+        $filterByRow = ($matchRows === 1 && $matchCols === 1)
+            ? ($lookupRows === 1)
+            : Matrix::isColumnVector($matchArray);
+
+        $result = $filterByRow
             ? self::filterByRow($lookupArray, $matchArray)
             : self::filterByColumn($lookupArray, $matchArray);
 
         if (empty($result)) {
-            return $ifEmpty ?? ExcelError::CALC();
+            self::$lastCallUsedIfEmpty = $hasIfEmpty;
+            if (!$hasIfEmpty) {
+                return ExcelError::CALC();
+            }
+            if ($ifEmpty === null) {
+                return 0;
+            }
+            if (is_array($ifEmpty) && count(Functions::flattenArray($ifEmpty)) === 1 && Functions::flattenSingleValue($ifEmpty) === null) {
+                return 0;
+            }
+
+            return $ifEmpty;
         }
         /** @var callable(mixed): mixed */
         $func = 'array_values';

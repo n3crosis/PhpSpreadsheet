@@ -25,8 +25,8 @@ class Unique
             return $lookupVector;
         }
 
-        $byColumn = (bool) $byColumn;
-        $exactlyOnce = (bool) $exactlyOnce;
+        $byColumn = (bool) Functions::flattenSingleValue($byColumn);
+        $exactlyOnce = (bool) Functions::flattenSingleValue($exactlyOnce);
 
         return ($byColumn === true)
             ? self::uniqueByColumn($lookupVector, $exactlyOnce)
@@ -36,54 +36,47 @@ class Unique
     /** @param mixed[] $lookupVector */
     private static function uniqueByRow(array $lookupVector, bool $exactlyOnce): mixed
     {
-        // When not $byColumn, we count whole rows or values, not individual values
-        //      so implode each row into a single string value
-        array_walk(
-            $lookupVector,
-            // @phpstan-ignore argument.type (not sure what is needed)
-            function (array &$value): void {
-                $valuex = '';
-                $separator = '';
-                $numericIndicator = "\x01";
-                foreach ($value as $cellValue) {
-                    /** @var scalar $cellValue */
-                    $valuex .= $separator . $cellValue;
-                    $separator = "\x00";
-                    if (is_int($cellValue) || is_float($cellValue)) {
-                        $valuex .= $numericIndicator;
-                    }
+        if ($lookupVector !== [] && !is_array(reset($lookupVector))) {
+            $lookupVector = [$lookupVector];
+        }
+        $counts = [];
+        $firstRows = [];
+        foreach ($lookupVector as $rawRow) {
+            $row = is_array($rawRow) ? array_values($rawRow) : [$rawRow];
+            $keyParts = [];
+            foreach ($row as $colIdx => $cellValue) {
+                if (
+                    is_float($cellValue)
+                    && is_finite($cellValue)
+                    && floor($cellValue) === $cellValue
+                    && $cellValue >= PHP_INT_MIN
+                    && $cellValue < 9223372036854775808.0
+                ) {
+                    $row[$colIdx] = (int) $cellValue;
                 }
-                $value = $valuex;
+                $part = self::scalarUniqueKey($cellValue);
+                $keyParts[] = strlen($part) . ':' . $part;
             }
-        );
-
-        /** @var string[] $lookupVector */
-        $result = self::countValuesCaseInsensitive($lookupVector);
-
-        if ($exactlyOnce === true) {
-            $result = self::exactlyOnceFilter($result);
+            $rowKey = implode('|', $keyParts);
+            if (!array_key_exists($rowKey, $counts)) {
+                $counts[$rowKey] = 0;
+                $firstRows[$rowKey] = $row;
+            }
+            ++$counts[$rowKey];
         }
 
-        if (count($result) === 0) {
+        if ($exactlyOnce === true) {
+            $counts = self::exactlyOnceFilter($counts);
+        }
+
+        if (count($counts) === 0) {
             return ExcelError::CALC();
         }
 
-        $result = array_keys($result);
-
-        // restore rows from their strings
-        array_walk(
-            $result,
-            function (string &$value): void {
-                $value = explode("\x00", $value);
-                foreach ($value as &$stringValue) {
-                    if (str_ends_with($stringValue, "\x01")) {
-                        // x01 should only end a string which is otherwise a float or int,
-                        // so phpstan is technically correct but what it fears should not happen.
-                        $stringValue = 0 + substr($stringValue, 0, -1); //@phpstan-ignore binaryOp.invalid (stringValue might not be numeric?)
-                    }
-                }
-            }
-        );
+        $result = [];
+        foreach (array_keys($counts) as $key) {
+            $result[] = $firstRows[$key];
+        }
 
         return (count($result) === 1) ? array_pop($result) : $result;
     }
@@ -91,7 +84,6 @@ class Unique
     /** @param mixed[] $lookupVector */
     private static function uniqueByColumn(array $lookupVector, bool $exactlyOnce): mixed
     {
-        /** @var string[] */
         $flattenedLookupVector = Functions::flattenArray($lookupVector);
 
         if (count($lookupVector, COUNT_RECURSIVE) > count($flattenedLookupVector, COUNT_RECURSIVE) + 1) {
@@ -102,51 +94,53 @@ class Unique
             return (is_array($result)) ? Matrix::transpose($result) : $result;
         }
 
-        $result = self::countValuesCaseInsensitive($flattenedLookupVector);
-
-        if ($exactlyOnce === true) {
-            $result = self::exactlyOnceFilter($result);
+        // Preserve original scalar types (floats, ints, numeric strings, booleans) instead
+        // of reconstructing results from PHP array keys.
+        $counts = [];
+        $firstValues = [];
+        foreach ($flattenedLookupVector as $value) {
+            $key = self::scalarUniqueKey($value);
+            if (!array_key_exists($key, $counts)) {
+                $counts[$key] = 0;
+                $firstValues[$key] = $value;
+            }
+            ++$counts[$key];
         }
 
-        if (count($result) === 0) {
+        if ($exactlyOnce === true) {
+            $counts = self::exactlyOnceFilter($counts);
+        }
+
+        if (count($counts) === 0) {
             return ExcelError::CALC();
         }
 
-        $result = array_keys($result);
+        $result = [];
+        foreach (array_keys($counts) as $key) {
+            $result[] = $firstValues[$key];
+        }
 
         return $result;
     }
 
-    /**
-     * @param string[] $caseSensitiveLookupValues
-     *
-     * @return mixed[]
-     */
-    private static function countValuesCaseInsensitive(array $caseSensitiveLookupValues): array
+    private static function scalarUniqueKey(mixed $value): string
     {
-        $caseInsensitiveCounts = array_count_values(
-            array_map(
-                fn (string $value): string => StringHelper::strToUpper($value),
-                $caseSensitiveLookupValues
-            )
-        );
-
-        $caseSensitiveCounts = [];
-        foreach ($caseInsensitiveCounts as $caseInsensitiveKey => $count) {
-            if (is_numeric($caseInsensitiveKey)) {
-                $caseSensitiveCounts[$caseInsensitiveKey] = $count;
-            } else {
-                foreach ($caseSensitiveLookupValues as $caseSensitiveValue) {
-                    if ($caseInsensitiveKey === StringHelper::strToUpper($caseSensitiveValue)) {
-                        $caseSensitiveCounts[$caseSensitiveValue] = $count;
-
-                        break;
-                    }
-                }
+        if (is_int($value) || is_float($value)) {
+            $floatVal = (float) $value;
+            if ($floatVal === 0.0) {
+                return 'N:0';
             }
+            if (is_int($value) && ($floatVal >= 9223372036854775808.0 || $floatVal < -9223372036854775808.0 || (int) $floatVal !== $value)) {
+                return 'I:' . $value;
+            }
+
+            return 'N:' . sprintf('%.17H', $floatVal);
+        }
+        if (is_bool($value)) {
+            return $value ? 'B:1' : 'B:0';
         }
 
-        return $caseSensitiveCounts;
+        return 'S:' . StringHelper::strToUpper(StringHelper::convertToString($value));
     }
 
     /**

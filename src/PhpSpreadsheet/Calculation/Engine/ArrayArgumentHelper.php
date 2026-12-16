@@ -54,7 +54,7 @@ class ArrayArgumentHelper
         $rowArrays = $this->filterArray($this->rows);
         $columnArrays = $this->filterArray($this->columns);
 
-        for ($index = $this->indexStart; $index < $this->argumentCount; ++$index) {
+        for ($index = $this->indexStart; $index < ($this->indexStart + $this->argumentCount); ++$index) {
             if (isset($rowArrays[$index]) || isset($columnArrays[$index])) {
                 return ++$index;
             }
@@ -106,9 +106,14 @@ class ArrayArgumentHelper
     /** @return int[] */
     public function getMatrixPair(): array
     {
+        $rowArrays = $this->filterArray($this->rows);
+        $columnArrays = $this->filterArray($this->columns);
         for ($i = $this->indexStart; $i < ($this->indexStart + $this->argumentCount - 1); ++$i) {
-            for ($j = $i + 1; $j < $this->argumentCount; ++$j) {
-                if (isset($this->rows[$i], $this->rows[$j])) {
+            if (!isset($rowArrays[$i]) && !isset($columnArrays[$i])) {
+                continue;
+            }
+            for ($j = $i + 1; $j < ($this->indexStart + $this->argumentCount); ++$j) {
+                if (isset($rowArrays[$j]) || isset($columnArrays[$j])) {
                     return [$i, $j];
                 }
             }
@@ -150,7 +155,9 @@ class ArrayArgumentHelper
     private function rows(array $arguments): array
     {
         return array_map(
-            fn ($argument): int => is_countable($argument) ? count($argument) : 1,
+            fn (mixed $argument): int => is_array($argument) && $argument !== [] && is_array(reset($argument))
+                ? count($argument)
+                : 1,
             $arguments
         );
     }
@@ -163,9 +170,9 @@ class ArrayArgumentHelper
     private function columns(array $arguments): array
     {
         return array_map(
-            fn (mixed $argument): int => is_array($argument) && is_array($argument[array_keys($argument)[0]])
-                    ? count($argument[array_keys($argument)[0]])
-                    : 1,
+            fn (mixed $argument): int => is_array($argument) && $argument !== []
+                ? (is_array(reset($argument)) ? count(reset($argument)) : count($argument))
+                : 1,
             $arguments
         );
     }

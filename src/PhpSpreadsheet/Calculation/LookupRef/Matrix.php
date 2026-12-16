@@ -86,8 +86,35 @@ class Matrix
      */
     public static function index(mixed $matrix, mixed $rowNum = 0, mixed $columnNum = null): mixed
     {
+        $isTwoArgCall = func_num_args() === 2;
         if (is_array($rowNum) || is_array($columnNum)) {
-            return self::evaluateArrayArgumentsSubsetFrom([self::class, __FUNCTION__], 1, $matrix, $rowNum, $columnNum);
+            $unwrapSingleCellRow = static function (mixed $val): mixed {
+                if (is_array($val) && count($val) === 1) {
+                    $inner = reset($val);
+                    if (is_array($inner) && count($inner) === 1) {
+                        return reset($inner);
+                    }
+                }
+
+                return $val;
+            };
+            if ($isTwoArgCall) {
+                return self::evaluateArrayArgumentsSubsetFrom(
+                    static fn (mixed $m, mixed $r, mixed $c): mixed => $unwrapSingleCellRow(self::index($m, $r)),
+                    1,
+                    $matrix,
+                    $rowNum,
+                    null
+                );
+            }
+
+            return self::evaluateArrayArgumentsSubsetFrom(
+                static fn (mixed $m, mixed $r, mixed $c): mixed => $unwrapSingleCellRow(self::index($m, $r, $c)),
+                1,
+                $matrix,
+                $rowNum,
+                $columnNum
+            );
         }
 
         $rowNum = $rowNum ?? 0;
@@ -109,14 +136,19 @@ class Matrix
             return $e->getMessage();
         }
 
-        if (is_array($matrix) && count($matrix) === 1 && $rowNum > 1) {
+        if (is_array($matrix) && $matrix !== [] && !is_array(reset($matrix))) {
+            $matrix = [$matrix];
+        }
+
+        if ($isTwoArgCall && is_array($matrix) && count($matrix) === 1 && $rowNum >= 1) {
             $matrixKey = array_keys($matrix)[0];
-            if (is_array($matrix[$matrixKey])) {
-                $tempMatrix = [];
-                foreach ($matrix[$matrixKey] as $key => $value) {
-                    $tempMatrix[$key] = [$value];
+            if (is_array($matrix[$matrixKey]) && count($matrix[$matrixKey]) > 1) {
+                $colKeys = array_keys($matrix[$matrixKey]);
+                if ($rowNum > count($colKeys)) {
+                    return ExcelError::REF();
                 }
-                $matrix = $tempMatrix;
+
+                return $matrix[$matrixKey][$colKeys[$rowNum - 1]];
             }
         }
 

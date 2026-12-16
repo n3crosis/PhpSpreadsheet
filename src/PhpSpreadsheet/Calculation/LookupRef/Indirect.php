@@ -56,7 +56,7 @@ class Indirect
      * Excel Function:
      *        =INDIRECT(cellAddress, bool) where the bool argument is optional
      *
-     * @param mixed[]|string $cellAddress $cellAddress The cell address of the current cell (containing this formula)
+     * @param null|mixed[]|string $cellAddress $cellAddress The cell address of the current cell (containing this formula)
      * @param mixed $a1fmt Expect bool Helpers::CELLADDRESS_USE_A1 or CELLADDRESS_USE_R1C1,
      *                      but can be provided as numeric which is cast to bool
      * @param Cell $cell The current cell (containing this formula)
@@ -64,6 +64,45 @@ class Indirect
      * @return mixed[]|string An array containing a cell or range of cells, or a string on error
      */
     public static function INDIRECT($cellAddress, mixed $a1fmt, Cell $cell): string|array
+    {
+        $target = self::resolveTarget($cellAddress, $a1fmt, $cell);
+        if (is_string($target)) {
+            return $target;
+        }
+
+        return self::extractRequiredCells($target[0], $target[1]);
+    }
+
+    public static function resolveReference(mixed $cellAddress, mixed $a1fmt, ?Cell $cell): ?string
+    {
+        if (!$cell instanceof Cell || (!is_array($cellAddress) && !is_string($cellAddress))) {
+            return null;
+        }
+
+        $target = self::resolveTarget($cellAddress, $a1fmt, $cell);
+        if (is_string($target)) {
+            return null;
+        }
+
+        [$worksheet, $resolvedAddress] = $target;
+        if (str_contains($resolvedAddress, '!')) {
+            [$sheetTitle, $coordinate] = Worksheet::extractSheetTitle($resolvedAddress, true, true);
+            $resolvedAddress = "'" . str_replace("'", "''", $sheetTitle) . "'!" . str_replace('$', '', $coordinate);
+        } elseif ($worksheet !== $cell->getWorksheet()) {
+            $resolvedAddress = "'" . str_replace("'", "''", $worksheet->getTitle()) . "'!" . str_replace('$', '', $resolvedAddress);
+        } else {
+            $resolvedAddress = str_replace('$', '', $resolvedAddress);
+        }
+
+        return $resolvedAddress;
+    }
+
+    /**
+     * @param null|mixed[]|string $cellAddress
+     *
+     * @return array{Worksheet, string}|string
+     */
+    private static function resolveTarget(null|array|string $cellAddress, mixed $a1fmt, Cell $cell): array|string
     {
         [$baseCol, $baseRow] = Coordinate::indexesFromString($cell->getCoordinate());
 
@@ -75,6 +114,9 @@ class Indirect
         }
 
         [$cellAddress, $worksheet, $sheetName] = Helpers::extractWorksheet($cellAddress, $cell);
+        if ($worksheet === null) {
+            return ExcelError::REF();
+        }
 
         if (preg_match('/^' . Calculation::CALCULATION_REGEXP_COLUMNRANGE_RELATIVE . '$/miu', $cellAddress, $matches)) {
             $cellAddress = self::handleRowColumnRanges($worksheet, ...explode(':', $cellAddress));
@@ -95,7 +137,7 @@ class Indirect
             return ExcelError::REF();
         }
 
-        return self::extractRequiredCells($worksheet, $cellAddress);
+        return [$worksheet, $cellAddress];
     }
 
     /**

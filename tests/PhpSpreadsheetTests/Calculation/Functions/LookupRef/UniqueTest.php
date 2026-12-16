@@ -157,6 +157,18 @@ class UniqueTest extends TestCase
                     [8.7],
                 ],
             ],
+            'large int and float deduplication' => [
+                [100000000000000],
+                [100000000000000, 100000000000000.0],
+                true,
+                false,
+            ],
+            'high-precision distinct floats under exactly_once' => [
+                [1.00000000000001, 1.00000000000002],
+                [1.00000000000001, 1.00000000000002],
+                true,
+                true,
+            ],
         ];
     }
 }

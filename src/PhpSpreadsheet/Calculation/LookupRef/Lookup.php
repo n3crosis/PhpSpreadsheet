@@ -4,6 +4,7 @@ namespace PhpOffice\PhpSpreadsheet\Calculation\LookupRef;
 
 use PhpOffice\PhpSpreadsheet\Calculation\ArrayEnabled;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
+use PhpOffice\PhpSpreadsheet\Shared\StringHelper;
 
 class Lookup
 {
@@ -27,6 +28,14 @@ class Lookup
 
         if (!is_array($lookupVector)) {
             return ExcelError::NA();
+        }
+        if ($lookupVector !== [] && !is_array(reset($lookupVector))) {
+            $lookupVector = [$lookupVector];
+        }
+        if ($resultVector !== null && !is_array($resultVector)) {
+            $resultVector = [[$resultVector]];
+        } elseif (is_array($resultVector) && $resultVector !== [] && !is_array(reset($resultVector))) {
+            $resultVector = [$resultVector];
         }
         /** @var mixed[][] $lookupVector */
         $hasResultVector = isset($resultVector);
@@ -68,9 +77,13 @@ class Lookup
             if (is_array($value)) {
                 $k = array_keys($value);
                 $key1 = $key2 = array_shift($k);
-                /** @var int $key2 */
-                ++$key2;
-                /** @var int $key1 */
+                if (is_int($key2)) {
+                    ++$key2;
+                } else {
+                    $key2 = (string) $key2;
+                    StringHelper::stringIncrement($key2);
+                }
+                /** @var int|string $key1 */
                 $dataValue1 = $value[$key1];
             } else {
                 $key1 = 0;
@@ -82,7 +95,7 @@ class Lookup
             if (is_array($dataValue2)) {
                 $dataValue2 = array_shift($dataValue2);
             }
-            /** @var int $key2 */
+            /** @var int|string $key2 */
             /** @var int|string $key1 */
             $value = [$key1 => $dataValue1, $key2 => $dataValue2];
         }
@@ -122,6 +135,6 @@ class Lookup
         /** @var int|string */
         $row = array_shift($rowKeys);
 
-        return count($dataArray[$row]);
+        return is_array($dataArray[$row]) ? count($dataArray[$row]) : 1;
     }
 }

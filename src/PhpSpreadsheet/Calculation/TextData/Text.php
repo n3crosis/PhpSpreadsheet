@@ -210,12 +210,16 @@ class Text
         return ($matchMode === true) ? 'miu' : 'mu';
     }
 
-    /** @param mixed[][] $array */
+    /** @param mixed[] $array */
     public static function fromArray(array $array, int $format = 0): string
     {
+        if ($array !== [] && !is_array(reset($array))) {
+            $array = [$array];
+        }
         $result = [];
         foreach ($array as $row) {
             $cells = [];
+            /** @var mixed[] $row */
             foreach ($row as $cellValue) {
                 $value = ($format === 1) ? self::formatValueMode1($cellValue) : self::formatValueMode0($cellValue);
                 $cells[] = $value;
