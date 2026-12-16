@@ -4,6 +4,7 @@ namespace PhpOffice\PhpSpreadsheet\Calculation\Statistical\Distributions;
 
 use PhpOffice\PhpSpreadsheet\Calculation\ArrayEnabled;
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
+use PhpOffice\PhpSpreadsheet\Calculation\Information\ErrorValue;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
 use PhpOffice\PhpSpreadsheet\Calculation\Statistical\Averages;
 use PhpOffice\PhpSpreadsheet\Calculation\Statistical\StandardDeviations;
@@ -135,13 +136,26 @@ class StandardNormal
 
         $dataSet = Functions::flattenArrayIndexed($dataSet);
 
+        if (is_string($m0) && ErrorValue::isError($m0, true)) {
+            return $m0;
+        }
+        if (is_string($sigma) && ErrorValue::isError($sigma, true)) {
+            return $sigma;
+        }
+        $m0 ??= 0.0;
         if (!is_numeric($m0) || ($sigma !== null && !is_numeric($sigma))) {
             return ExcelError::VALUE();
         }
 
-        if ($sigma === null) {
-            /** @var float $sigma */
+        $suppliedSigma = $sigma !== null;
+        if (!$suppliedSigma) {
             $sigma = StandardDeviations::STDEV($dataSet);
+            if (!is_numeric($sigma)) {
+                return is_string($sigma) ? $sigma : ExcelError::DIV0();
+            }
+        }
+        if ((float) $sigma <= 0.0) {
+            return $suppliedSigma ? ExcelError::NAN() : ExcelError::DIV0();
         }
         $n = count($dataSet);
 
@@ -151,7 +165,12 @@ class StandardNormal
             return $sub1;
         }
 
-        $temp = self::cumulative(($sub1 - $m0) / ($sigma / sqrt($n)));
+        $stdError = (float) $sigma / sqrt($n);
+        if ($stdError == 0.0 || !is_finite($stdError)) {
+            return ExcelError::DIV0();
+        }
+
+        $temp = self::cumulative(($sub1 - $m0) / $stdError);
 
         return 1 - (is_numeric($temp) ? $temp : 0);
     }

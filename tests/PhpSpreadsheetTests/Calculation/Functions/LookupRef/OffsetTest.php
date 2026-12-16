@@ -97,6 +97,13 @@ class OffsetTest extends AllSetupTeardown
             'CHOOSE second' => [41, '=OFFSET(CHOOSE(2,Data!A1,Data!A3),1,0)'],
             'IF true' => [37, '=OFFSET(IF(TRUE,Data!A2,Data!A1),1,0)'],
             'IF false' => [23, '=OFFSET(IF(FALSE,Data!A2,Data!A1),1,0)'],
+            'IF blank cell' => [23, '=OFFSET(IF(Z9,Data!A2,Data!A1),1,0)'],
+            'IF string TRUE' => [37, '=OFFSET(IF("TRUE",Data!A2,Data!A1),1,0)'],
+            'IF string FALSE' => [23, '=OFFSET(IF("FALSE",Data!A2,Data!A1),1,0)'],
+            'IF boolean cell ref' => [37, '=OFFSET(IF(B1,Data!A2,Data!A1),1,0)'],
+            'IF string TRUE non-ref constant does not throw under IFERROR' => [42, '=IFERROR(OFFSET(IF("TRUE",TRUE,Data!A1),-1,0),42)'],
+            'IF string TRUE nested IF non-ref constant does not throw under IFERROR' => [42, '=IFERROR(OFFSET(IF("TRUE",IF(TRUE,TRUE,Data!A1),Data!A1),-1,0),42)'],
+            'IF string TRUE nested CHOOSE non-ref constant does not throw under IFERROR' => [42, '=IFERROR(OFFSET(IF("TRUE",CHOOSE(1,TRUE,Data!A1),Data!A1),-1,0),42)'],
             'direct reference' => [37, '=OFFSET(Data!A2,1,0)'],
             'range with height' => [78, '=SUM(OFFSET(INDEX(Data!A1:A5,2),1,0,2,1))'],
         ];
@@ -108,6 +115,7 @@ class OffsetTest extends AllSetupTeardown
         $spreadsheet = $this->getSpreadsheet();
         $calc = $this->getSheet();
         $calc->setTitle('Calc');
+        $calc->getCell('B1')->setValue(true);
         $data = $spreadsheet->createSheet();
         $data->setTitle('Data');
         $data->fromArray([[11, 1], [23, 2], [37, 3], [41, 4], [59, 5]], null, 'A1');

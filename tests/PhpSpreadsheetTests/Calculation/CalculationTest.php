@@ -448,4 +448,66 @@ class CalculationTest extends TestCase
         $calc1->enableBranchPruning();
         self::assertTrue($calc1->getBranchPruningEnabled());
     }
+
+    /**
+     * @param string[] $shouldBeCached
+     * @param string[] $shouldNotBeCached
+     */
+    #[DataProvider('providerBranchPruningCoercionAndErrorCases')]
+    public function testBranchPruningCoercionAndErrorCases(
+        mixed $expectedResult,
+        string $formula,
+        array $shouldBeCached,
+        array $shouldNotBeCached
+    ): void {
+        $spreadsheet = new Spreadsheet();
+        $sheet = $spreadsheet->getActiveSheet();
+        $sheet->setCellValue('B1', '=5+5');
+        $sheet->setCellValue('B2', '=10+10');
+        $sheet->setCellValue('C1', $formula);
+
+        $calculation = Calculation::getInstance($spreadsheet);
+        $calculation->enableBranchPruning();
+        $calculated = $sheet->getCell('C1')->getCalculatedValue();
+        self::assertSame($expectedResult, $calculated, 'with branch pruning enabled');
+
+        foreach ($shouldBeCached as $coord) {
+            $cachedValue = null;
+            self::assertTrue(
+                $calculation->getValueFromCache('Worksheet!' . $coord, $cachedValue),
+                "Cell $coord should be evaluated and cached"
+            );
+        }
+        foreach ($shouldNotBeCached as $coord) {
+            $cachedValue = null;
+            self::assertFalse(
+                $calculation->getValueFromCache('Worksheet!' . $coord, $cachedValue),
+                "Cell $coord should be pruned and not cached"
+            );
+        }
+
+        $calculation->disableBranchPruning();
+        $calculation->clearCalculationCache();
+        self::assertSame($expectedResult, $sheet->getCell('C1')->getCalculatedValue(), 'with branch pruning disabled');
+        $spreadsheet->disconnectWorksheets();
+    }
+
+    public static function providerBranchPruningCoercionAndErrorCases(): array
+    {
+        return [
+            'division by zero prunes both branches' => ['#DIV/0!', '=IF(1/0, B1, B2)', [], ['B1', 'B2']],
+            'non-boolean text prunes both branches' => ['#VALUE!', '=IF("hello", B1, B2)', [], ['B1', 'B2']],
+            'empty string prunes both branches' => ['#VALUE!', '=IF("", B1, B2)', [], ['B1', 'B2']],
+            'unary error prunes both branches' => ['#VALUE!', '=IF(-"abc", B1, B2)', [], ['B1', 'B2']],
+            'arithmetic error prunes both branches' => ['#VALUE!', '=IF(1+"x", B1, B2)', [], ['B1', 'B2']],
+            'empty intersection prunes both branches' => ['#NULL!', '=IF(A1:A2 D1:D2, B1, B2)', [], ['B1', 'B2']],
+            'blank cell condition prunes then branch' => [20, '=IF(A1, B1, B2)', ['B2'], ['B1']],
+            'empty argument condition prunes then branch' => [20, '=IF(, B1, B2)', ['B2'], ['B1']],
+            'string TRUE prunes else branch' => [10, '=IF("TRUE", B1, B2)', ['B1'], ['B2']],
+            'string FALSE prunes then branch' => [20, '=IF("FALSE", B1, B2)', ['B2'], ['B1']],
+            'unary negation of string 0 prunes then branch' => [20, '=IF(-"0", B1, B2)', ['B2'], ['B1']],
+            'nested error condition prunes both branches' => ['#DIV/0!', '=IF(IF(1/0, 1, 2), B1, B2)', [], ['B1', 'B2']],
+            'IFERROR wrapping error-condition IF prunes both branches' => [99, '=IFERROR(IF(1/0, B1, B2), 99)', [], ['B1', 'B2']],
+        ];
+    }
 }

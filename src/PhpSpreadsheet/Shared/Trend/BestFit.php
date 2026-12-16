@@ -9,6 +9,10 @@ abstract class BestFit
      */
     protected bool $error = false;
 
+    protected bool $correlationError = false;
+
+    private ?float $centeredCorrelation = null;
+
     /**
      * Algorithm type to use for best-fit.
      */
@@ -76,6 +80,11 @@ abstract class BestFit
     public function getError(): bool
     {
         return $this->error;
+    }
+
+    public function hasCorrelationError(): bool
+    {
+        return $this->correlationError;
     }
 
     public function getBestFitType(): string
@@ -343,14 +352,35 @@ abstract class BestFit
 
         $this->SSRegression = $this->goodnessOfFit * $SStot;
         $this->covariance = $SScov / $this->valueCount;
-        $this->correlation = ($this->valueCount * $sumXY - $sumX * $sumY) / sqrt(($this->valueCount * $sumX2 - $sumX ** 2) * ($this->valueCount * $sumY2 - $sumY ** 2));
-        $this->slopeSE = $this->stdevOfResiduals / sqrt($SSsex);
-        $this->intersectSE = $this->stdevOfResiduals * sqrt(1 / ($this->valueCount - ($sumX * $sumX) / $sumX2));
+        if ($this->centeredCorrelation !== null) {
+            $this->correlation = $this->centeredCorrelation;
+        } else {
+            $corrDenom = ($this->valueCount * $sumX2 - $sumX ** 2) * ($this->valueCount * $sumY2 - $sumY ** 2);
+            if ($corrDenom > 0.0) {
+                $this->correlation = ($this->valueCount * $sumXY - $sumX * $sumY) / sqrt($corrDenom);
+                $this->correlationError = false;
+            } else {
+                $this->correlation = 0.0;
+                $this->correlationError = true;
+            }
+        }
+        $this->slopeSE = ($SSsex > 0.0 && is_finite($SSsex) && is_finite($this->stdevOfResiduals))
+            ? ($this->stdevOfResiduals / sqrt($SSsex))
+            : 0.0;
+        $intersectDenom = ($sumX2 != 0.0 && is_finite($sumX2) && is_finite($sumX * $sumX))
+            ? ($this->valueCount - ($sumX * $sumX) / $sumX2)
+            : 0.0;
+        $this->intersectSE = ($intersectDenom > 0.0 && is_finite($this->stdevOfResiduals))
+            ? ($this->stdevOfResiduals * sqrt(1 / $intersectDenom))
+            : 0.0;
         if ($this->SSResiduals != 0.0) {
             if ($this->DFResiduals == 0.0) {
                 $this->f = 0.0;
             } else {
-                $this->f = $this->SSRegression / ($this->SSResiduals / $this->DFResiduals);
+                $msRes = $this->SSResiduals / $this->DFResiduals;
+                $this->f = ($msRes != 0.0 && is_finite($msRes) && is_finite($this->SSRegression))
+                    ? ($this->SSRegression / $msRes)
+                    : 0.0;
             }
         } else {
             if ($this->DFResiduals == 0.0) {
@@ -391,23 +421,134 @@ abstract class BestFit
         $sumSquaresY = $this->sumSquares($yValues);
         $mBase = $mDivisor = 0.0;
         $xy_sum = 0.0;
+        $maxAbsDx = 0.0;
+        $maxAbsDy = 0.0;
+        $maxAbsX = 0.0;
+        $maxAbsY = 0.0;
         for ($i = 0; $i < $this->valueCount; ++$i) {
             $xy_sum += $xValues[$i] * $yValues[$i];
+            $absX = abs($xValues[$i]);
+            $absY = abs($yValues[$i]);
+            if ($absX > $maxAbsX) {
+                $maxAbsX = $absX;
+            }
+            if ($absY > $maxAbsY) {
+                $maxAbsY = $absY;
+            }
+            $dx = $xValues[$i] - $meanValueX;
+            $dy = $yValues[$i] - $meanValueY;
+            $absDx = abs($dx);
+            $absDy = abs($dy);
+            if ($absDx > $maxAbsDx) {
+                $maxAbsDx = $absDx;
+            }
+            if ($absDy > $maxAbsDy) {
+                $maxAbsDy = $absDy;
+            }
 
             if ($const === true) {
-                $mBase += ($xValues[$i] - $meanValueX) * ($yValues[$i] - $meanValueY);
-                $mDivisor += ($xValues[$i] - $meanValueX) * ($xValues[$i] - $meanValueX);
+                $mBase += $dx * $dy;
+                $mDivisor += $dx * $dx;
             } else {
                 $mBase += $xValues[$i] * $yValues[$i];
                 $mDivisor += $xValues[$i] * $xValues[$i];
             }
         }
 
+        $allXEqual = $xValues !== [] && min($xValues) == max($xValues);
+        $allYEqual = $yValues !== [] && min($yValues) == max($yValues);
+
         // calculate slope
-        $this->slope = $mBase / $mDivisor;
+        $useScaledSlope = $const === true
+            && !$allXEqual
+            && $maxAbsDx > 0.0
+            && (
+                $mDivisor == 0.0
+                || !is_finite($mDivisor)
+                || !is_finite($mBase)
+                || $maxAbsDx < 1E-100
+                || $maxAbsDx > 1E100
+                || ($maxAbsDy > 0.0 && ($maxAbsDy < 1E-100 || $maxAbsDy > 1E100))
+            );
+        $useScaledOriginSlope = $const === false
+            && $maxAbsX > 0.0
+            && (
+                $mDivisor == 0.0
+                || !is_finite($mDivisor)
+                || !is_finite($mBase)
+                || $maxAbsX < 1E-100
+                || $maxAbsX > 1E100
+                || ($maxAbsY > 0.0 && ($maxAbsY < 1E-100 || $maxAbsY > 1E100))
+            );
+        if (
+            ($const === true && ($allXEqual || $maxAbsDx == 0.0))
+            || ($const === false && $maxAbsX == 0.0)
+            || (!$useScaledSlope && !$useScaledOriginSlope && $mDivisor == 0.0)
+        ) {
+            $this->error = true;
+
+            return;
+        }
+
+        $scaledXY = 0.0;
+        $scaledX2 = 0.0;
+        $scaledY2 = 0.0;
+        if (!$allXEqual && $maxAbsDx > 0.0) {
+            for ($i = 0; $i < $this->valueCount; ++$i) {
+                $sx = ($xValues[$i] - $meanValueX) / $maxAbsDx;
+                $scaledX2 += $sx * $sx;
+                if (!$allYEqual && $maxAbsDy > 0.0) {
+                    $sy = ($yValues[$i] - $meanValueY) / $maxAbsDy;
+                    $scaledXY += $sx * $sy;
+                    $scaledY2 += $sy * $sy;
+                }
+            }
+        }
+
+        if ($allYEqual && $const === true) {
+            $this->slope = 0.0;
+        } elseif ($useScaledSlope && $scaledX2 > 0.0) {
+            $this->slope = ($maxAbsDy / $maxAbsDx) * ($scaledXY / $scaledX2);
+        } elseif ($const === false && $maxAbsY == 0.0) {
+            $this->slope = 0.0;
+        } elseif ($useScaledOriginSlope) {
+            $scaledOriginXY = 0.0;
+            $scaledOriginX2 = 0.0;
+            for ($i = 0; $i < $this->valueCount; ++$i) {
+                $sx0 = $xValues[$i] / $maxAbsX;
+                $sy0 = $yValues[$i] / $maxAbsY;
+                $scaledOriginX2 += $sx0 * $sx0;
+                $scaledOriginXY += $sx0 * $sy0;
+            }
+            $this->slope = ($scaledOriginX2 > 0.0)
+                ? (($maxAbsY / $maxAbsX) * ($scaledOriginXY / $scaledOriginX2))
+                : 0.0;
+        } else {
+            $this->slope = $mBase / $mDivisor;
+        }
+        if (!is_finite($this->slope)) {
+            $this->error = true;
+
+            return;
+        }
 
         // calculate intersect
         $this->intersect = ($const === true) ? $meanValueY - ($this->slope * $meanValueX) : 0.0;
+
+        if (!$allXEqual && !$allYEqual && $scaledX2 > 0.0 && $scaledY2 > 0.0) {
+            $scaledDenom = sqrt($scaledX2) * sqrt($scaledY2);
+            if ($scaledDenom > 0.0) {
+                $r = $scaledXY / $scaledDenom;
+                $this->centeredCorrelation = max(-1.0, min(1.0, $r));
+                $this->correlationError = false;
+            } else {
+                $this->centeredCorrelation = 0.0;
+                $this->correlationError = true;
+            }
+        } else {
+            $this->centeredCorrelation = 0.0;
+            $this->correlationError = true;
+        }
 
         $this->calculateGoodnessOfFit($sumValuesX, $sumValuesY, $sumSquaresX, $sumSquaresY, $xy_sum, $meanValueX, $meanValueY, $const);
     }

@@ -271,6 +271,11 @@ class Price
             return StringHelper::convertToString(Functions::scalar($daysBetweenSettlementAndMaturity));
         }
 
-        return $investment / (1 - ($discount * $daysBetweenSettlementAndMaturity));
+        $divisor = 1 - ($discount * $daysBetweenSettlementAndMaturity);
+        if ($divisor == 0.0) {
+            return ExcelError::DIV0();
+        }
+
+        return $investment / $divisor;
     }
 }

@@ -33,12 +33,20 @@ class Ceiling
      */
     public static function ceiling($number, $significance = null)
     {
+        $oneArg = func_num_args() < 2;
+        if ($oneArg && $significance === null) {
+            self::floorCheck1Arg();
+        }
         if (is_array($number) || is_array($significance)) {
+            if ($oneArg && is_array($number)) {
+                return self::evaluateSingleArgumentArray([self::class, __FUNCTION__], $number);
+            }
+
             return self::evaluateArrayArguments([self::class, __FUNCTION__], $number, $significance);
         }
 
-        if ($significance === null) {
-            self::floorCheck1Arg();
+        if ($significance === null && !$oneArg) {
+            $significance = 0;
         }
 
         try {
@@ -79,7 +87,7 @@ class Ceiling
         try {
             $number = Helpers::validateNumericNullBool($number);
             $significance = Helpers::validateNumericNullSubstitution($significance, ($number < 0) ? -1 : 1);
-            $mode = Helpers::validateNumericNullSubstitution($mode, null);
+            $mode = Helpers::validateNumericNullSubstitution($mode, 0);
         } catch (Exception $e) {
             return $e->getMessage();
         }
@@ -124,7 +132,7 @@ class Ceiling
 
         try {
             $number = Helpers::validateNumericNullBool($number);
-            $significance = Helpers::validateNumericNullSubstitution($significance, null);
+            $significance = Helpers::validateNumericNullSubstitution($significance, 0);
         } catch (Exception $e) {
             return $e->getMessage();
         }

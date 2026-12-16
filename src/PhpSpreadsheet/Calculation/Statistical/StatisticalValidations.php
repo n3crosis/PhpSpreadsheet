@@ -9,6 +9,9 @@ class StatisticalValidations
 {
     public static function validateFloat(mixed $value): float
     {
+        if ($value === null) {
+            return 0.0;
+        }
         if (!is_numeric($value)) {
             throw new Exception(ExcelError::VALUE());
         }
@@ -18,6 +21,9 @@ class StatisticalValidations
 
     public static function validateInt(mixed $value): int
     {
+        if ($value === null) {
+            return 0;
+        }
         if (!is_numeric($value)) {
             throw new Exception(ExcelError::VALUE());
         }
@@ -27,6 +33,9 @@ class StatisticalValidations
 
     public static function validateBool(mixed $value): bool
     {
+        if ($value === null) {
+            return false;
+        }
         if (!is_bool($value) && !is_numeric($value)) {
             throw new Exception(ExcelError::VALUE());
         }

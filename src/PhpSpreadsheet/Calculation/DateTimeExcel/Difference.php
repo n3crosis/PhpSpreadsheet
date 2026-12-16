@@ -6,6 +6,7 @@ use DateInterval;
 use DateTime;
 use PhpOffice\PhpSpreadsheet\Calculation\ArrayEnabled;
 use PhpOffice\PhpSpreadsheet\Calculation\Exception;
+use PhpOffice\PhpSpreadsheet\Calculation\Functions;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
 use PhpOffice\PhpSpreadsheet\Shared\Date as SharedDateHelper;
 
@@ -22,34 +23,34 @@ class Difference
      * @param mixed $endDate Excel date serial value, PHP date/time stamp, PHP DateTime object
      *                                    or a standard date string
      *                         Or can be an array of date values
-     * @param array<mixed>|string $unit Or can be an array of unit values
+     * @param null|array<mixed>|string $unit Or can be an array of unit values
      *
      * @return array<mixed>|int|string Interval between the dates
      *         If an array of values is passed for the $startDate or $endDays,arguments, then the returned result
      *            will also be an array with matching dimensions
      */
-    public static function interval(mixed $startDate, mixed $endDate, array|string $unit = 'D')
+    public static function interval(mixed $startDate, mixed $endDate, null|array|string $unit = 'D')
     {
         if (is_array($startDate) || is_array($endDate) || is_array($unit)) {
             return self::evaluateArrayArguments([self::class, __FUNCTION__], $startDate, $endDate, $unit);
         }
 
         try {
-            $startDate = Helpers::getDateValue($startDate);
-            $endDate = Helpers::getDateValue($endDate);
+            $startDate = ($startDate === null) ? 0.0 : Helpers::getDateValue($startDate);
+            $endDate = ($endDate === null) ? 0.0 : Helpers::getDateValue($endDate);
             $difference = self::initialDiff($startDate, $endDate);
-            $unit = strtoupper($unit);
+            $unit = strtoupper($unit ?? '');
         } catch (Exception $e) {
             return $e->getMessage();
         }
 
         // Execute function
-        $PHPStartDateObject = SharedDateHelper::excelToDateTimeObject($startDate);
+        $PHPStartDateObject = self::excelSerialToDateTime($startDate);
         $startDays = (int) $PHPStartDateObject->format('j');
         //$startMonths = (int) $PHPStartDateObject->format('n');
         $startYears = (int) $PHPStartDateObject->format('Y');
 
-        $PHPEndDateObject = SharedDateHelper::excelToDateTimeObject($endDate);
+        $PHPEndDateObject = self::excelSerialToDateTime($endDate);
         $endDays = (int) $PHPEndDateObject->format('j');
         //$endMonths = (int) $PHPEndDateObject->format('n');
         $endYears = (int) $PHPEndDateObject->format('Y');
@@ -65,6 +66,20 @@ class Difference
         $retVal = self::replaceRetValue($retVal, $unit, 'YM') ?? self::datedifYM($PHPDiffDateObject);
 
         return is_bool($retVal) ? ExcelError::VALUE() : $retVal;
+    }
+
+    private static function excelSerialToDateTime(float $serial): DateTime
+    {
+        if (
+            $serial >= 0.0
+            && $serial < 1.0
+            && Functions::getCompatibilityMode() === Functions::COMPATIBILITY_EXCEL
+            && SharedDateHelper::getExcelCalendar() === SharedDateHelper::CALENDAR_WINDOWS_1900
+        ) {
+            return SharedDateHelper::excelToDateTimeObject($serial + 1.0)->modify('-1 day');
+        }
+
+        return SharedDateHelper::excelToDateTimeObject($serial);
     }
 
     private static function initialDiff(float $startDate, float $endDate): float

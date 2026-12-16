@@ -5,6 +5,7 @@ namespace PhpOffice\PhpSpreadsheet\Cell;
 use PhpOffice\PhpSpreadsheet\Calculation\Calculation;
 use PhpOffice\PhpSpreadsheet\Calculation\Exception as CalculationException;
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
+use PhpOffice\PhpSpreadsheet\Calculation\Information\ErrorValue;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
 use PhpOffice\PhpSpreadsheet\Collection\Cells;
 use PhpOffice\PhpSpreadsheet\Exception as SpreadsheetException;
@@ -580,30 +581,57 @@ class Cell implements Stringable
                         }
                     }
                 }
+                $calcInstance = Calculation::getInstance($thisworksheet->getParent());
                 if ($spill) {
                     $result = ExcelError::SPILL();
+                    $calcInstance->setCellSpillState($this, true);
+                } else {
+                    $calcInstance->setCellSpillState($this, false);
                 }
                 if (is_array($result)) {
+                    $preparedSpillMask = Calculation::prepareSpillMask(
+                        $calcInstance->getQuotedMaskCacheEntry($title . '!' . strtoupper($coordinate))
+                    );
                     $newRow = $row = $this->getRow();
                     $newColumn = $column = $this->getColumn();
+                    $rowOffset = 0;
                     foreach ($result as $resultRow) {
                         if (is_array($resultRow)) {
                             $newColumn = $column;
+                            $colOffset = 0;
                             foreach ($resultRow as $resultValue) {
                                 if ($row !== $newRow || $column !== $newColumn) {
-                                    $thisworksheet
-                                        ->getCell($newColumn . $newRow)
-                                        ->setValue($resultValue);
+                                    $targetCell = $thisworksheet->getCell($newColumn . $newRow);
+                                    if (
+                                        is_string($resultValue)
+                                        && ErrorValue::isError($resultValue, true)
+                                        && Calculation::isPreparedMaskQuotedAt($preparedSpillMask, $rowOffset, $colOffset)
+                                    ) {
+                                        $targetCell->setValueExplicit($resultValue, DataType::TYPE_STRING);
+                                    } else {
+                                        $targetCell->setValue($resultValue);
+                                    }
                                 }
                                 StringHelper::stringIncrement($newColumn);
+                                ++$colOffset;
                             }
                             ++$newRow;
                         } else {
                             if ($row !== $newRow || $column !== $newColumn) {
-                                $thisworksheet->getCell($newColumn . $newRow)->setValue($resultRow);
+                                $targetCell = $thisworksheet->getCell($newColumn . $newRow);
+                                if (
+                                    is_string($resultRow)
+                                    && ErrorValue::isError($resultRow, true)
+                                    && Calculation::isPreparedMaskQuotedAt($preparedSpillMask, 0, $rowOffset)
+                                ) {
+                                    $targetCell->setValueExplicit($resultRow, DataType::TYPE_STRING);
+                                } else {
+                                    $targetCell->setValue($resultRow);
+                                }
                             }
                             StringHelper::stringIncrement($newColumn);
                         }
+                        ++$rowOffset;
                     }
                     $thisworksheet->getCell($column . $row);
                     $this->value = $originalValue;

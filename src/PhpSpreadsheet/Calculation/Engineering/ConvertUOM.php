@@ -539,6 +539,7 @@ class ConvertUOM
             return self::evaluateArrayArguments([self::class, __FUNCTION__], $value, $fromUOM, $toUOM);
         }
 
+        $value ??= 0;
         if (!is_numeric($value)) {
             return ExcelError::VALUE();
         }
@@ -573,8 +574,11 @@ class ConvertUOM
     }
 
     /** @return array{0: string, 1: string, 2: float} */
-    private static function getUOMDetails(string $uom): array
+    private static function getUOMDetails(mixed $uom): array
     {
+        if (!is_string($uom)) {
+            throw new Exception('UoM Not Found');
+        }
         if (isset(self::$conversionUnits[$uom])) {
             $unitCategory = self::$conversionUnits[$uom]['Group'];
 

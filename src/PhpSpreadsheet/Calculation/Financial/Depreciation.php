@@ -51,6 +51,9 @@ class Depreciation
             return $e->getMessage();
         }
 
+        if ($life <= 0.0) {
+            return ExcelError::NAN();
+        }
         if ($cost === self::$zeroPointZero) {
             return 0.0;
         }

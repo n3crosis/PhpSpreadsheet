@@ -66,6 +66,9 @@ class Rates
             //    return date error
             return StringHelper::convertToString($daysBetweenSettlementAndMaturity);
         }
+        if ($daysBetweenSettlementAndMaturity == 0.0) {
+            return ExcelError::DIV0();
+        }
 
         return (1 - $price / $redemption) / $daysBetweenSettlementAndMaturity;
     }
@@ -124,6 +127,9 @@ class Rates
         if (!is_numeric($daysBetweenSettlementAndMaturity)) {
             //    return date error
             return StringHelper::convertToString($daysBetweenSettlementAndMaturity);
+        }
+        if ($daysBetweenSettlementAndMaturity == 0.0) {
+            return ExcelError::DIV0();
         }
 
         return (($redemption / $investment) - 1) / ($daysBetweenSettlementAndMaturity);

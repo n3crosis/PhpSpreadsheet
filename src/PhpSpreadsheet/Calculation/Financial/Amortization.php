@@ -6,6 +6,7 @@ use PhpOffice\PhpSpreadsheet\Calculation\DateTimeExcel;
 use PhpOffice\PhpSpreadsheet\Calculation\Exception;
 use PhpOffice\PhpSpreadsheet\Calculation\Financial\Constants as FinancialConstants;
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
+use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
 
 class Amortization
 {
@@ -66,6 +67,10 @@ class Amortization
             $basis = FinancialValidations::validateBasis($basis);
         } catch (Exception $e) {
             return $e->getMessage();
+        }
+
+        if ($rate <= 0.0) {
+            return ExcelError::NAN();
         }
 
         $yearFracx = DateTimeExcel\YearFrac::fraction($purchased, $firstPeriod, $basis);
@@ -153,6 +158,10 @@ class Amortization
             return $e->getMessage();
         }
 
+        if ($rate <= 0.0 || $cost <= 0.0) {
+            return ExcelError::NAN();
+        }
+
         $fOneRate = $cost * $rate;
         $fCostDelta = $cost - $salvage;
         //    Note, quirky variation for leap years on the YEARFRAC for this function
@@ -176,6 +185,9 @@ class Amortization
             }
         }
 
+        if ($fOneRate == 0.0) {
+            return ExcelError::NAN();
+        }
         $f0Rate = $yearFrac * $rate * $cost;
         $nNumOfFullPeriods = (int) (($cost - $salvage - $f0Rate) / $fOneRate);
 

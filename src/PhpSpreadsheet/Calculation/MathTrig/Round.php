@@ -32,12 +32,12 @@ class Round
 
         try {
             $number = Helpers::validateNumericNullBool($number);
-            $precision = Helpers::validateNumericNullBool($precision);
+            $precision = self::clampRoundDigits(Helpers::validateNumericNullBool($precision));
         } catch (Exception $e) {
             return $e->getMessage();
         }
 
-        return round($number, (int) $precision);
+        return round($number, $precision);
     }
 
     /**
@@ -60,7 +60,7 @@ class Round
 
         try {
             $number = Helpers::validateNumericNullBool($number);
-            $digits = (int) Helpers::validateNumericNullSubstitution($digits, null);
+            $digits = self::clampRoundDigits(Helpers::validateNumericNullSubstitution($digits, 0));
         } catch (Exception $e) {
             return $e->getMessage();
         }
@@ -106,7 +106,7 @@ class Round
 
         try {
             $number = Helpers::validateNumericNullBool($number);
-            $digits = (int) Helpers::validateNumericNullSubstitution($digits, null);
+            $digits = self::clampRoundDigits(Helpers::validateNumericNullSubstitution($digits, 0));
         } catch (Exception $e) {
             return $e->getMessage();
         }
@@ -236,5 +236,21 @@ class Round
         }
 
         return $result;
+    }
+
+    private static function clampRoundDigits(float|int $digits): int
+    {
+        $floatDigits = (float) $digits;
+        if (!is_finite($floatDigits)) {
+            throw new Exception(ExcelError::NAN());
+        }
+        if ($floatDigits > 1000.0) {
+            return 1000;
+        }
+        if ($floatDigits < -1000.0) {
+            return -1000;
+        }
+
+        return (int) $floatDigits;
     }
 }

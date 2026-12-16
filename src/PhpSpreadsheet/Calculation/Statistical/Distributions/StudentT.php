@@ -248,7 +248,7 @@ class StudentT
             return $e->getMessage();
         }
 
-        if ($degrees < 1) {
+        if ($degrees < 1 || $probability <= 0.0 || $probability >= 1.0) {
             return ExcelError::NAN();
         }
         if ($probability == 0.5) {

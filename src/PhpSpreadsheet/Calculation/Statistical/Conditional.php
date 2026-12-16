@@ -9,7 +9,7 @@ use PhpOffice\PhpSpreadsheet\Calculation\Database\DMin;
 use PhpOffice\PhpSpreadsheet\Calculation\Database\DSum;
 use PhpOffice\PhpSpreadsheet\Calculation\Exception as CalcException;
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
-use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
+use PhpOffice\PhpSpreadsheet\Calculation\Information\ErrorValue;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use PhpOffice\PhpSpreadsheet\Shared\StringHelper;
 
@@ -37,9 +37,11 @@ class Conditional
             $condition = StringHelper::convertToString($condition);
         }
         if (!is_array($range) || !is_array($averageRange) || array_key_exists(0, $range) || array_key_exists(0, $averageRange)) {
-            $refError = ExcelError::REF();
-            if (in_array($refError, [$range, $averageRange], true)) {
-                return $refError;
+            if (is_string($range) && ErrorValue::isError($range, true)) {
+                return $range;
+            }
+            if (is_string($averageRange) && ErrorValue::isError($averageRange, true)) {
+                return $averageRange;
             }
 
             throw new CalcException('Must specify range of cells, not any kind of literal');
@@ -69,7 +71,10 @@ class Conditional
         if (count($args) === 3) {
             return self::AVERAGEIF($args[1], $args[2], $args[0]);
         }
-        foreach ($args as $arg) {
+        foreach (array_values($args) as $index => $arg) {
+            if (($index === 0 || $index % 2 === 1) && is_string($arg) && ErrorValue::isError($arg, true)) {
+                return $arg;
+            }
             if (is_array($arg) && array_key_exists(0, $arg)) {
                 throw new CalcException('Must specify range of cells, not any kind of literal');
             }
@@ -98,7 +103,7 @@ class Conditional
             !is_array($range)
             || array_key_exists(0, $range)
         ) {
-            if ($range === ExcelError::REF()) {
+            if (is_string($range) && ErrorValue::isError($range, true)) {
                 return $range;
             }
 
@@ -137,6 +142,11 @@ class Conditional
         } elseif (count($args) === 2) {
             return self::COUNTIF(...$args);
         }
+        foreach (array_values($args) as $index => $arg) {
+            if ($index % 2 === 0 && is_string($arg) && ErrorValue::isError($arg, true)) {
+                return $arg;
+            }
+        }
 
         $database = self::buildDatabase(...$args);
         $conditions = self::buildConditionSet(...$args);
@@ -159,6 +169,11 @@ class Conditional
         if (empty($args)) {
             return 0.0;
         }
+        foreach (array_values($args) as $index => $arg) {
+            if (($index === 0 || $index % 2 === 1) && is_string($arg) && ErrorValue::isError($arg, true)) {
+                return $arg;
+            }
+        }
 
         $conditions = self::buildConditionSetForValueRange(...$args);
         $database = self::buildDatabaseWithValueRange(...$args);
@@ -180,6 +195,11 @@ class Conditional
     {
         if (empty($args)) {
             return 0.0;
+        }
+        foreach (array_values($args) as $index => $arg) {
+            if (($index === 0 || $index % 2 === 1) && is_string($arg) && ErrorValue::isError($arg, true)) {
+                return $arg;
+            }
         }
 
         $conditions = self::buildConditionSetForValueRange(...$args);
@@ -207,9 +227,11 @@ class Conditional
             || !is_array($sumRange)
             || array_key_exists(0, $sumRange)
         ) {
-            $refError = ExcelError::REF();
-            if (in_array($refError, [$range, $sumRange], true)) {
-                return $refError;
+            if (is_string($range) && ErrorValue::isError($range, true)) {
+                return $range;
+            }
+            if (is_string($sumRange) && ErrorValue::isError($sumRange, true)) {
+                return $sumRange;
             }
 
             throw new CalcException('Must specify range of cells, not any kind of literal');
@@ -237,6 +259,11 @@ class Conditional
             return 0.0;
         } elseif (count($args) === 3) {
             return self::SUMIF($args[1], $args[2], $args[0]);
+        }
+        foreach (array_values($args) as $index => $arg) {
+            if (($index === 0 || $index % 2 === 1) && is_string($arg) && ErrorValue::isError($arg, true)) {
+                return $arg;
+            }
         }
 
         $conditions = self::buildConditionSetForValueRange(...$args);

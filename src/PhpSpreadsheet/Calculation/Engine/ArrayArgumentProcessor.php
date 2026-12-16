@@ -4,6 +4,7 @@ namespace PhpOffice\PhpSpreadsheet\Calculation\Engine;
 
 use PhpOffice\PhpSpreadsheet\Calculation\Exception;
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
+use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
 
 class ArrayArgumentProcessor
 {
@@ -18,6 +19,12 @@ class ArrayArgumentProcessor
         self::$arrayArgumentHelper = $arrayArgumentHelper;
 
         if (self::$arrayArgumentHelper->hasArrayArgument() === false) {
+            foreach ($arguments as $idx => $argument) {
+                if ($argument === []) {
+                    $arguments[$idx] = ExcelError::CALC();
+                }
+            }
+
             return [$method(...$arguments)];
         }
 
@@ -64,32 +71,44 @@ class ArrayArgumentProcessor
     private static function evaluateVectorMatrixPair(callable $method, array $matrixIndexes, mixed ...$arguments): array
     {
         $matrix2 = array_pop($matrixIndexes) ?? throw new Exception('empty array 2');
-        /** @var mixed[][] $matrixValues2 */
-        $matrixValues2 = $arguments[$matrix2];
         $matrix1 = array_pop($matrixIndexes) ?? throw new Exception('empty array 1');
+        if (!is_array($arguments[$matrix1]) || !is_array($arguments[$matrix2])) {
+            return [];
+        }
+        /** @var mixed[][] $matrixValues2 */
+        $matrixValues2 = array_map(
+            static fn (mixed $row): array => is_array($row) ? array_values($row) : [$row],
+            array_values($arguments[$matrix2])
+        );
         /** @var mixed[][] $matrixValues1 */
-        $matrixValues1 = $arguments[$matrix1];
+        $matrixValues1 = array_map(
+            static fn (mixed $row): array => is_array($row) ? array_values($row) : [$row],
+            array_values($arguments[$matrix1])
+        );
 
         /** @var non-empty-array<int> */
         $matrix12 = [$matrix1, $matrix2];
-        $rows = min(array_map(self::$arrayArgumentHelper->rowCount(...), $matrix12));
-        $columns = min(array_map(self::$arrayArgumentHelper->columnCount(...), $matrix12));
-
-        if ($rows === 1) {
-            $rows = max(array_map(self::$arrayArgumentHelper->rowCount(...), $matrix12));
-        }
-        if ($columns === 1) {
-            $columns = max(array_map(self::$arrayArgumentHelper->columnCount(...), $matrix12));
-        }
+        $rows = max(array_map(self::$arrayArgumentHelper->rowCount(...), $matrix12));
+        $columns = max(array_map(self::$arrayArgumentHelper->columnCount(...), $matrix12));
 
         $result = [];
         for ($rowIndex = 0; $rowIndex < $rows; ++$rowIndex) {
             for ($columnIndex = 0; $columnIndex < $columns; ++$columnIndex) {
                 $rowIndex1 = self::$arrayArgumentHelper->isRowVector($matrix1) ? 0 : $rowIndex;
                 $columnIndex1 = self::$arrayArgumentHelper->isColumnVector($matrix1) ? 0 : $columnIndex;
-                $value1 = $matrixValues1[$rowIndex1][$columnIndex1];
                 $rowIndex2 = self::$arrayArgumentHelper->isRowVector($matrix2) ? 0 : $rowIndex;
                 $columnIndex2 = self::$arrayArgumentHelper->isColumnVector($matrix2) ? 0 : $columnIndex;
+                if (
+                    !array_key_exists($rowIndex1, $matrixValues1)
+                    || !array_key_exists($columnIndex1, $matrixValues1[$rowIndex1])
+                    || !array_key_exists($rowIndex2, $matrixValues2)
+                    || !array_key_exists($columnIndex2, $matrixValues2[$rowIndex2])
+                ) {
+                    $result[$rowIndex][$columnIndex] = ExcelError::NA();
+
+                    continue;
+                }
+                $value1 = $matrixValues1[$rowIndex1][$columnIndex1];
                 $value2 = $matrixValues2[$rowIndex2][$columnIndex2];
                 $arguments[$matrix1] = $value1;
                 $arguments[$matrix2] = $value2;
@@ -110,25 +129,44 @@ class ArrayArgumentProcessor
     {
         /** @var int|string */
         $matrix2 = array_pop($matrixIndexes);
-        /** @var mixed[][] $matrixValues2 */
-        $matrixValues2 = $arguments[$matrix2];
         /** @var int|string */
         $matrix1 = array_pop($matrixIndexes);
+        if (!is_array($arguments[$matrix1]) || !is_array($arguments[$matrix2])) {
+            return [];
+        }
         /** @var mixed[][] $matrixValues1 */
-        $matrixValues1 = $arguments[$matrix1];
+        $matrixValues1 = array_map(
+            static fn (mixed $row): array => is_array($row) ? array_values($row) : [$row],
+            array_values($arguments[$matrix1])
+        );
+        /** @var mixed[][] $matrixValues2 */
+        $matrixValues2 = array_map(
+            static fn (mixed $row): array => is_array($row) ? array_values($row) : [$row],
+            array_values($arguments[$matrix2])
+        );
+        $rowCount = max(count($matrixValues1), count($matrixValues2));
+        $colCount = max(
+            self::$arrayArgumentHelper->columnCount((int) $matrix1),
+            self::$arrayArgumentHelper->columnCount((int) $matrix2)
+        );
 
         $result = [];
-        foreach ($matrixValues1 as $rowIndex => $row) {
-            foreach ($row as $columnIndex => $value1) {
-                if (isset($matrixValues2[$rowIndex][$columnIndex]) === false) {
+        for ($r = 0; $r < $rowCount; ++$r) {
+            for ($c = 0; $c < $colCount; ++$c) {
+                if (
+                    !array_key_exists($r, $matrixValues1)
+                    || !array_key_exists($c, $matrixValues1[$r])
+                    || !array_key_exists($r, $matrixValues2)
+                    || !array_key_exists($c, $matrixValues2[$r])
+                ) {
+                    $result[$r][$c] = ExcelError::NA();
+
                     continue;
                 }
+                $arguments[$matrix1] = $matrixValues1[$r][$c];
+                $arguments[$matrix2] = $matrixValues2[$r][$c];
 
-                $value2 = $matrixValues2[$rowIndex][$columnIndex];
-                $arguments[$matrix1] = $value1;
-                $arguments[$matrix2] = $value2;
-
-                $result[$rowIndex][$columnIndex] = $method(...$arguments);
+                $result[$r][$c] = $method(...$arguments);
             }
         }
 

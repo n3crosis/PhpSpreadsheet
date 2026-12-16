@@ -11,6 +11,20 @@ use PhpOffice\PhpSpreadsheet\Shared\StringHelper;
 
 class Helpers
 {
+    private static bool $allowErrorStringsAsText = false;
+
+    /** @internal */
+    public static function setAllowErrorStringsAsText(bool $allow): void
+    {
+        self::$allowErrorStringsAsText = $allow;
+    }
+
+    /** @internal */
+    public static function isErrorStringAllowedAsText(): bool
+    {
+        return self::$allowErrorStringsAsText;
+    }
+
     public static function convertBooleanValue(bool $value): string
     {
         if (Functions::getCompatibilityMode() == Functions::COMPATIBILITY_OPENOFFICE) {
@@ -28,7 +42,7 @@ class Helpers
         if (is_bool($value)) {
             return self::convertBooleanValue($value);
         }
-        if ($throwIfError && is_string($value) && ErrorValue::isError($value, true)) {
+        if ($throwIfError && !self::$allowErrorStringsAsText && is_string($value) && ErrorValue::isError($value, true)) {
             throw new CalcExp($value);
         }
 
@@ -46,6 +60,12 @@ class Helpers
         }
         if (!is_numeric($value)) {
             throw new CalcExp(ExcelError::VALUE());
+        }
+        if (!is_int($value)) {
+            $floatValue = (float) $value;
+            if (!is_finite($floatValue) || $floatValue < (float) PHP_INT_MIN || $floatValue >= (float) PHP_INT_MAX) {
+                throw new CalcExp(ExcelError::VALUE());
+            }
         }
         $value = (int) $value;
         if ($value < $minValue) {

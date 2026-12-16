@@ -38,9 +38,9 @@ class Stack
     /**
      * Push a new entry onto the stack.
      */
-    public function push(string $type, mixed $value, ?string $reference = null): void
+    public function push(string $type, mixed $value, ?string $reference = null, mixed $quotedMask = null): void
     {
-        $stackItem = $this->getStackItem($type, $value, $reference);
+        $stackItem = $this->getStackItem($type, $value, $reference, $quotedMask);
         $this->stack[$this->count++] = $stackItem;
 
         if ($type === 'Function') {
@@ -58,13 +58,16 @@ class Stack
     }
 
     /** @return array<mixed> */
-    public function getStackItem(string $type, mixed $value, ?string $reference = null): array
+    public function getStackItem(string $type, mixed $value, ?string $reference = null, mixed $quotedMask = null): array
     {
         $stackItem = [
             'type' => $type,
             'value' => $value,
             'reference' => $reference,
         ];
+        if ($quotedMask !== null) {
+            $stackItem['quotedMask'] = $quotedMask;
+        }
 
         // will store the result under this alias
         $storeKey = $this->branchPruner->currentCondition();

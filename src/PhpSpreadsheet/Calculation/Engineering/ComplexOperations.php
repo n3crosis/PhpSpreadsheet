@@ -4,6 +4,8 @@ namespace PhpOffice\PhpSpreadsheet\Calculation\Engineering;
 
 use Complex\Complex as ComplexObject;
 use Complex\Exception as ComplexException;
+use DivisionByZeroError;
+use InvalidArgumentException;
 use PhpOffice\PhpSpreadsheet\Calculation\ArrayEnabled;
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
@@ -20,23 +22,27 @@ class ComplexOperations
      * Excel Function:
      *        IMDIV(complexDividend,complexDivisor)
      *
-     * @param array<mixed>|string $complexDividend the complex numerator or dividend
+     * @param null|array<mixed>|string $complexDividend the complex numerator or dividend
      *                      Or can be an array of values
-     * @param array<mixed>|string $complexDivisor the complex denominator or divisor
+     * @param null|array<mixed>|string $complexDivisor the complex denominator or divisor
      *                      Or can be an array of values
      *
      * @return array<mixed>|string If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMDIV(array|string $complexDividend, array|string $complexDivisor): array|string
+    public static function IMDIV(null|array|string $complexDividend, null|array|string $complexDivisor): array|string
     {
         if (is_array($complexDividend) || is_array($complexDivisor)) {
             return self::evaluateArrayArguments([self::class, __FUNCTION__], $complexDividend, $complexDivisor);
         }
 
         try {
-            return (string) (new ComplexObject($complexDividend))->divideby(new ComplexObject($complexDivisor));
+            return (string) (new ComplexObject($complexDividend ?? '0'))->divideby(new ComplexObject($complexDivisor ?? '0'));
         } catch (ComplexException) {
+            return ExcelError::NAN();
+        } catch (InvalidArgumentException) {
+            return ExcelError::NAN();
+        } catch (DivisionByZeroError) {
             return ExcelError::NAN();
         }
     }
@@ -49,22 +55,22 @@ class ComplexOperations
      * Excel Function:
      *        IMSUB(complexNumber1,complexNumber2)
      *
-     * @param array<mixed>|string $complexNumber1 the complex number from which to subtract complexNumber2
+     * @param null|array<mixed>|string $complexNumber1 the complex number from which to subtract complexNumber2
      *                      Or can be an array of values
-     * @param array<mixed>|string $complexNumber2 the complex number to subtract from complexNumber1
+     * @param null|array<mixed>|string $complexNumber2 the complex number to subtract from complexNumber1
      *                      Or can be an array of values
      *
      * @return array<mixed>|string If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMSUB(array|string $complexNumber1, array|string $complexNumber2): array|string
+    public static function IMSUB(null|array|string $complexNumber1, null|array|string $complexNumber2): array|string
     {
         if (is_array($complexNumber1) || is_array($complexNumber2)) {
             return self::evaluateArrayArguments([self::class, __FUNCTION__], $complexNumber1, $complexNumber2);
         }
 
         try {
-            return (string) (new ComplexObject($complexNumber1))->subtract(new ComplexObject($complexNumber2));
+            return (string) (new ComplexObject($complexNumber1 ?? '0'))->subtract(new ComplexObject($complexNumber2 ?? '0'));
         } catch (ComplexException) {
             return ExcelError::NAN();
         }

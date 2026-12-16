@@ -5,6 +5,7 @@ namespace PhpOffice\PhpSpreadsheet\Calculation\Statistical\Distributions;
 use PhpOffice\PhpSpreadsheet\Calculation\ArrayEnabled;
 use PhpOffice\PhpSpreadsheet\Calculation\Exception;
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
+use PhpOffice\PhpSpreadsheet\Calculation\Information\ErrorValue;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
 
 class ChiSquared
@@ -193,7 +194,22 @@ class ChiSquared
      */
     public static function test($actual, $expected): float|string
     {
+        if (!is_array($actual)) {
+            if (is_string($actual) && ErrorValue::isError($actual, true)) {
+                return $actual;
+            }
+            $actual = [$actual];
+        }
+        if (!is_array($expected)) {
+            if (is_string($expected) && ErrorValue::isError($expected, true)) {
+                return $expected;
+            }
+            $expected = [$expected];
+        }
         $rows = count($actual);
+        if ($rows === 0) {
+            return ExcelError::NAN();
+        }
         /** @var float[] */
         $actual = Functions::flattenArray($actual);
         /** @var float[] */
@@ -208,6 +224,15 @@ class ChiSquared
 
         $result = 0.0;
         for ($i = 0; $i < $countActuals; ++$i) {
+            if (is_string($actual[$i]) && ErrorValue::isError($actual[$i], true)) {
+                return $actual[$i];
+            }
+            if (is_string($expected[$i]) && ErrorValue::isError($expected[$i], true)) {
+                return $expected[$i];
+            }
+            if (!is_numeric($actual[$i]) || !is_numeric($expected[$i])) {
+                return ExcelError::VALUE();
+            }
             if ($expected[$i] == 0.0) {
                 return ExcelError::DIV0();
             } elseif ($expected[$i] < 0.0) {

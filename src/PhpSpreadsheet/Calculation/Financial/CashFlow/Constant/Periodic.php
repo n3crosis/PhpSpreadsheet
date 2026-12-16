@@ -149,8 +149,21 @@ class Periodic
         float $payment,
         float $presentValue,
         int $type
-    ): float {
-        if ($rate != 0) {
+    ): string|float {
+        if ($rate != 0.0) {
+            if ($rate == -1.0 && $numberOfPeriods < 0) {
+                return ExcelError::DIV0();
+            }
+            if ($rate > -1.0) {
+                $exponent = $numberOfPeriods * log1p($rate);
+                $growthMinusOne = expm1($exponent);
+                if ($growthMinusOne == 0.0) {
+                    return -$presentValue - $payment * $numberOfPeriods;
+                }
+
+                return -$presentValue * exp($exponent) - $payment * (1 + $rate * $type) * ($growthMinusOne / $rate);
+            }
+
             return -$presentValue
                 * (1 + $rate) ** $numberOfPeriods - $payment * (1 + $rate * $type) * ((1 + $rate) ** $numberOfPeriods - 1)
                     / $rate;
@@ -165,10 +178,31 @@ class Periodic
         float $payment,
         float $futureValue,
         int $type
-    ): float {
+    ): string|float {
         if ($rate != 0.0) {
+            if ($rate == -1.0 && $numberOfPeriods < 0) {
+                return ExcelError::DIV0();
+            }
+            if ($rate > -1.0) {
+                $exponent = $numberOfPeriods * log1p($rate);
+                $growthMinusOne = expm1($exponent);
+                if ($growthMinusOne == 0.0) {
+                    return -$futureValue - $payment * $numberOfPeriods;
+                }
+                $divisor = exp($exponent);
+                if ($divisor == 0.0) {
+                    return ExcelError::DIV0();
+                }
+
+                return (-$payment * (1 + $rate * $type) * ($growthMinusOne / $rate) - $futureValue) / $divisor;
+            }
+            $divisor = (1 + $rate) ** $numberOfPeriods;
+            if ($divisor == 0.0) {
+                return ExcelError::DIV0();
+            }
+
             return (-$payment * (1 + $rate * $type)
-                    * (((1 + $rate) ** $numberOfPeriods - 1) / $rate) - $futureValue) / (1 + $rate) ** $numberOfPeriods;
+                    * (((1 + $rate) ** $numberOfPeriods - 1) / $rate) - $futureValue) / $divisor;
         }
 
         return -$futureValue - $payment * $numberOfPeriods;
@@ -182,12 +216,24 @@ class Periodic
         int $type
     ): string|float {
         if ($rate != 0.0) {
-            if ($presentValue == 0.0) {
+            if ($presentValue == 0.0 || 1 + $rate <= 0.0) {
+                return ExcelError::NAN();
+            }
+            $numerator = $payment * (1 + $rate * $type) / $rate - $futureValue;
+            $denominator = $presentValue + $payment * (1 + $rate * $type) / $rate;
+            if ($denominator == 0.0 || $numerator / $denominator <= 0.0) {
                 return ExcelError::NAN();
             }
 
-            return log(($payment * (1 + $rate * $type) / $rate - $futureValue)
-                    / ($presentValue + $payment * (1 + $rate * $type) / $rate)) / log(1 + $rate);
+            $logRate = log(1 + $rate);
+            if ($logRate == 0.0) {
+                return ExcelError::DIV0();
+            }
+
+            return log($numerator / $denominator) / $logRate;
+        }
+        if ($payment == 0.0) {
+            return ExcelError::DIV0();
         }
 
         return (-$presentValue - $futureValue) / $payment;

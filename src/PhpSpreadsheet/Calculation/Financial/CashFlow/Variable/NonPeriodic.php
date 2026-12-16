@@ -294,10 +294,21 @@ class NonPeriodic
             if (!is_numeric($dif)) {
                 return StringHelper::convertToString($dif);
             }
+            if ($rate == -1.0 && $dif != 0) {
+                return ExcelError::NAN();
+            }
             if ($rate <= -1.0) {
-                $xnpv += -abs($values[$i] + 0) / (-1 - $rate) ** ($dif / 365);
+                $denom = ($dif == 0) ? 1.0 : (-1.0 - $rate) ** ($dif / 365);
+                if ($denom == 0.0) {
+                    return ExcelError::DIV0();
+                }
+                $xnpv += -abs($values[$i] + 0) / $denom;
             } else {
-                $xnpv += $values[$i] / (1 + $rate) ** ($dif / 365);
+                $denom = (1.0 + $rate) ** ($dif / 365);
+                if ($denom == 0.0) {
+                    return ExcelError::DIV0();
+                }
+                $xnpv += $values[$i] / $denom;
             }
         }
 

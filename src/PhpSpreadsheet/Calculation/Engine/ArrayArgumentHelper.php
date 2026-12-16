@@ -54,7 +54,7 @@ class ArrayArgumentHelper
         $rowArrays = $this->filterArray($this->rows);
         $columnArrays = $this->filterArray($this->columns);
 
-        for ($index = $this->indexStart; $index < $this->argumentCount; ++$index) {
+        for ($index = $this->indexStart; $index < ($this->indexStart + $this->argumentCount); ++$index) {
             if (isset($rowArrays[$index]) || isset($columnArrays[$index])) {
                 return ++$index;
             }
@@ -106,10 +106,12 @@ class ArrayArgumentHelper
     /** @return int[] */
     public function getMatrixPair(): array
     {
-        for ($i = $this->indexStart; $i < ($this->indexStart + $this->argumentCount - 1); ++$i) {
-            for ($j = $i + 1; $j < $this->argumentCount; ++$j) {
-                if (isset($this->rows[$i], $this->rows[$j])) {
-                    return [$i, $j];
+        $arrayIndexes = [];
+        foreach (array_keys($this->arguments) as $index) {
+            if (($this->rows[$index] ?? 0) > 1 || ($this->columns[$index] ?? 0) > 1) {
+                $arrayIndexes[] = (int) $index;
+                if (count($arrayIndexes) === 2) {
+                    return $arrayIndexes;
                 }
             }
         }
@@ -163,9 +165,19 @@ class ArrayArgumentHelper
     private function columns(array $arguments): array
     {
         return array_map(
-            fn (mixed $argument): int => is_array($argument) && is_array($argument[array_keys($argument)[0]])
-                    ? count($argument[array_keys($argument)[0]])
-                    : 1,
+            static function (mixed $argument): int {
+                if (!is_array($argument) || $argument === []) {
+                    return 1;
+                }
+                $maxColumns = 1;
+                foreach ($argument as $row) {
+                    if (is_array($row)) {
+                        $maxColumns = max($maxColumns, count($row));
+                    }
+                }
+
+                return $maxColumns;
+            },
             $arguments
         );
     }

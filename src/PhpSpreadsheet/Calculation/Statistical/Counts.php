@@ -4,6 +4,7 @@ namespace PhpOffice\PhpSpreadsheet\Calculation\Statistical;
 
 use PhpOffice\PhpSpreadsheet\Calculation\Exception as CalcException;
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
+use PhpOffice\PhpSpreadsheet\Calculation\Information\ErrorValue;
 
 class Counts extends AggregateBase
 {
@@ -72,10 +73,13 @@ class Counts extends AggregateBase
      *
      * @param mixed $range Data values
      */
-    public static function COUNTBLANK(mixed $range): int
+    public static function COUNTBLANK(mixed $range): int|string
     {
         if ($range === null) {
             return 1;
+        }
+        if (is_string($range) && ErrorValue::isError($range, true)) {
+            return $range;
         }
         if (!is_array($range) || array_key_exists(0, $range)) {
             throw new CalcException('Must specify range of cells, not any kind of literal');
