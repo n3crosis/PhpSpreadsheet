@@ -48,8 +48,8 @@ class Conditional
      */
     public static function statementIf(mixed $condition = true, mixed $returnIfTrue = 0, mixed $returnIfFalse = false): mixed
     {
-        if (is_array($condition)) {
-            return self::evaluateArrayArguments([self::class, 'statementIf'], $condition, $returnIfTrue, $returnIfFalse);
+        if (is_array($condition) && self::hasMoreThanOneElement($condition)) {
+            return self::evaluateArrayIf($condition, $returnIfTrue, $returnIfFalse);
         }
         $condition = ($condition === null) ? true : Functions::flattenSingleValue($condition);
 
@@ -61,6 +61,253 @@ class Conditional
         $returnIfFalse = $returnIfFalse ?? false;
 
         return ((bool) $condition) ? $returnIfTrue : $returnIfFalse;
+    }
+
+    /**
+     * True depth-first early-exit check for whether a possibly nested array contains more than one leaf value.
+     *
+     * @param mixed[] $value
+     */
+    private static function hasMoreThanOneElement(array $value, int &$count = 0): bool
+    {
+        foreach ($value as $item) {
+            if (is_array($item)) {
+                if (self::hasMoreThanOneElement($item, $count)) {
+                    return true;
+                }
+            } elseif (++$count > 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Evaluate IF() element-by-element across 1, 2, or 3 array arguments using positional broadcasting.
+     *
+     * @param mixed[] $condition
+     *
+     * @return mixed[]
+     */
+    private static function evaluateArrayIf(array $condition, mixed $returnIfTrue, mixed $returnIfFalse): array
+    {
+        $prepared = self::prepareBroadcastArguments([$condition, $returnIfTrue, $returnIfFalse], [0]);
+        if ($prepared === null) {
+            return [];
+        }
+        [$is1dOnly, $matrices, $dimensions, $rows, $cols, $rowKeys, $colKeys] = $prepared;
+
+        $result = [];
+        for ($r = 0; $r < $rows; ++$r) {
+            $rowResult = [];
+            for ($c = 0; $c < $cols; ++$c) {
+                $condVal = self::matrixElementAt($matrices[0], $dimensions[0][0], $dimensions[0][1], $r, $c);
+                if (is_array($condVal)) {
+                    $condVal = Functions::flattenSingleValue($condVal);
+                }
+                $trueVal = self::matrixElementAt($matrices[1], $dimensions[1][0], $dimensions[1][1], $r, $c) ?? 0;
+                $falseVal = self::matrixElementAt($matrices[2], $dimensions[2][0], $dimensions[2][1], $r, $c) ?? 0;
+                $rowResult[$colKeys[$c]] = self::statementIf($condVal, $trueVal, $falseVal);
+            }
+            $result[$rowKeys[$r]] = $rowResult;
+        }
+
+        return $is1dOnly ? $result[$rowKeys[0]] : $result;
+    }
+
+    /**
+     * Evaluate IFS() element-by-element across array arguments using positional broadcasting
+     * while preserving input row/column keys and normalizing blank return cells to 0.
+     *
+     * @param array<int, mixed> $arguments
+     *
+     * @return mixed[]
+     */
+    private static function evaluateArrayIfs(array $arguments): array
+    {
+        $argumentCount = count($arguments);
+        $conditionIndexes = [];
+        for ($i = 0; $i < $argumentCount; $i += 2) {
+            $conditionIndexes[] = $i;
+        }
+        $prepared = self::prepareBroadcastArguments($arguments, $conditionIndexes);
+        if ($prepared === null) {
+            return [];
+        }
+        [$is1dOnly, $matrices, $dimensions, $rows, $cols, $rowKeys, $colKeys] = $prepared;
+
+        $result = [];
+        for ($r = 0; $r < $rows; ++$r) {
+            $rowResult = [];
+            for ($c = 0; $c < $cols; ++$c) {
+                $scalarArgs = [];
+                for ($i = 0; $i < $argumentCount; $i += 2) {
+                    $condVal = self::matrixElementAt($matrices[$i], $dimensions[$i][0], $dimensions[$i][1], $r, $c);
+                    $scalarArgs[] = is_array($condVal) ? Functions::flattenSingleValue($condVal) : $condVal;
+                    $scalarArgs[] = self::matrixElementAt($matrices[$i + 1], $dimensions[$i + 1][0], $dimensions[$i + 1][1], $r, $c) ?? 0;
+                }
+                $rowResult[$colKeys[$c]] = self::IFS(...$scalarArgs);
+            }
+            $result[$rowKeys[$r]] = $rowResult;
+        }
+
+        return $is1dOnly ? $result[$rowKeys[0]] : $result;
+    }
+
+    /**
+     * Normalize all arguments into 2D matrices and compute broadcasted dimensions and output keys.
+     *
+     * @param array<int, mixed> $arguments
+     * @param int[] $requiredNonEmptyIndexes
+     *
+     * @return ?array{bool, array<int, array<int, array<int, mixed>>>, array<int, array{int, int}>, int, int, array<int, int|string>, array<int, int|string>}
+     */
+    private static function prepareBroadcastArguments(array $arguments, array $requiredNonEmptyIndexes): ?array
+    {
+        $is1dOnly = true;
+        $matrices = [];
+        $dimensions = [];
+        $rows = 1;
+        $cols = 1;
+
+        foreach ($arguments as $index => $argument) {
+            if (is_array($argument) && !self::isFlatArray($argument)) {
+                $is1dOnly = false;
+            }
+            $matrix = self::normalizeTo2dArray($argument);
+            [$argRows, $argCols] = self::matrixDimensions($matrix);
+            if (($argRows === 0 || $argCols === 0) && in_array($index, $requiredNonEmptyIndexes, true)) {
+                return null;
+            }
+            $matrices[$index] = $matrix;
+            $dimensions[$index] = [$argRows, $argCols];
+            $rows = max($rows, $argRows);
+            $cols = max($cols, $argCols);
+        }
+
+        [$rowKeys, $colKeys] = self::resolveOutputKeys($arguments, $rows, $cols);
+
+        return [$is1dOnly, $matrices, $dimensions, $rows, $cols, $rowKeys, $colKeys];
+    }
+
+    /**
+     * Resolve output row and column keys as a matched pair from an input array
+     * whose dimensions match the broadcasted result, preferring non-default keys
+     * (such as cell row numbers and column letters) so downstream key-aligned
+     * array functions continue to match without creating hybrid key shapes.
+     *
+     * @param mixed[] $arguments
+     *
+     * @return array{array<int, int|string>, array<int, int|string>}
+     */
+    private static function resolveOutputKeys(array $arguments, int $rows, int $cols): array
+    {
+        $defaultRowKeys = range(0, $rows - 1);
+        $defaultColKeys = range(0, $cols - 1);
+        $fallbackKeys = null;
+
+        foreach ($arguments as $argument) {
+            if (!is_array($argument) || $argument === []) {
+                continue;
+            }
+            if (self::isFlatArray($argument)) {
+                $argRowKeys = [0];
+                $argColKeys = array_keys($argument);
+            } else {
+                $argRowKeys = array_keys($argument);
+                $firstRow = reset($argument);
+                $argColKeys = is_array($firstRow) ? array_keys($firstRow) : [0];
+                foreach ($argument as $row) {
+                    if (!is_array($row) || count($row) !== count($argColKeys)) {
+                        $argColKeys = null;
+
+                        break;
+                    }
+                }
+            }
+
+            if (count($argRowKeys) !== $rows || $argColKeys === null || count($argColKeys) !== $cols) {
+                continue;
+            }
+
+            $fallbackKeys ??= [$argRowKeys, $argColKeys];
+            if ($argRowKeys !== $defaultRowKeys || $argColKeys !== $defaultColKeys) {
+                return [$argRowKeys, $argColKeys];
+            }
+        }
+
+        return $fallbackKeys ?? [$defaultRowKeys, $defaultColKeys];
+    }
+
+    /** @param mixed[] $value */
+    private static function isFlatArray(array $value): bool
+    {
+        foreach ($value as $item) {
+            if (is_array($item)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /** @return array<int, array<int, mixed>> */
+    private static function normalizeTo2dArray(mixed $value): array
+    {
+        if (!is_array($value)) {
+            return [[$value]];
+        }
+        if ($value === []) {
+            return [];
+        }
+        if (self::isFlatArray($value)) {
+            return [array_values($value)];
+        }
+
+        $matrix = [];
+        foreach ($value as $row) {
+            $matrix[] = is_array($row) ? array_values($row) : [$row];
+        }
+
+        return $matrix;
+    }
+
+    /**
+     * @param array<int, array<int, mixed>> $matrix
+     *
+     * @return array{int, int}
+     */
+    private static function matrixDimensions(array $matrix): array
+    {
+        $rows = count($matrix);
+        if ($rows === 0) {
+            return [0, 0];
+        }
+        $cols = 0;
+        foreach ($matrix as $row) {
+            $rowCols = count($row);
+            if ($rowCols > $cols) {
+                $cols = $rowCols;
+            }
+        }
+
+        return [$rows, $cols];
+    }
+
+    /** @param array<int, array<int, mixed>> $matrix */
+    private static function matrixElementAt(array $matrix, int $rows, int $cols, int $r, int $c): mixed
+    {
+        if ($rows === 0 || $cols === 0) {
+            return ExcelError::NA();
+        }
+        $rowIndex = ($rows === 1) ? 0 : $r;
+        $colIndex = ($cols === 1) ? 0 : $c;
+        if (!array_key_exists($rowIndex, $matrix) || !array_key_exists($colIndex, $matrix[$rowIndex])) {
+            return ExcelError::NA();
+        }
+
+        return $matrix[$rowIndex][$colIndex];
     }
 
     /**
@@ -198,9 +445,9 @@ class Conditional
             return ExcelError::NA();
         }
         for ($i = 0; $i < $argumentCount; $i += 2) {
-            if (is_array($arguments[$i])) {
+            if (is_array($arguments[$i]) && self::hasMoreThanOneElement($arguments[$i])) {
                 // An array condition is evaluated element by element
-                return self::evaluateArrayArguments([self::class, 'IFS'], ...$arguments);
+                return self::evaluateArrayIfs(array_values($arguments));
             }
         }
         // We use instance of Exception as a falseValue in order to prevent string collision with value in cell

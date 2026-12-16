@@ -65,10 +65,16 @@ class ArrayArgumentProcessor
     {
         $matrix2 = array_pop($matrixIndexes) ?? throw new Exception('empty array 2');
         /** @var mixed[][] $matrixValues2 */
-        $matrixValues2 = $arguments[$matrix2];
+        $matrixValues2 = array_map(
+            static fn (mixed $row): array => is_array($row) ? array_values($row) : [$row],
+            array_values((array) $arguments[$matrix2])
+        );
         $matrix1 = array_pop($matrixIndexes) ?? throw new Exception('empty array 1');
         /** @var mixed[][] $matrixValues1 */
-        $matrixValues1 = $arguments[$matrix1];
+        $matrixValues1 = array_map(
+            static fn (mixed $row): array => is_array($row) ? array_values($row) : [$row],
+            array_values((array) $arguments[$matrix1])
+        );
 
         /** @var non-empty-array<int> */
         $matrix12 = [$matrix1, $matrix2];
@@ -117,18 +123,25 @@ class ArrayArgumentProcessor
         /** @var mixed[][] $matrixValues1 */
         $matrixValues1 = $arguments[$matrix1];
 
+        $rows1 = array_values($matrixValues1);
+        $rows2 = array_values($matrixValues2);
+        $rowKeys1 = array_keys($matrixValues1);
+        $rowCount = min(count($rows1), count($rows2));
+
         $result = [];
-        foreach ($matrixValues1 as $rowIndex => $row) {
-            foreach ($row as $columnIndex => $value1) {
-                if (isset($matrixValues2[$rowIndex][$columnIndex]) === false) {
-                    continue;
-                }
+        for ($r = 0; $r < $rowCount; ++$r) {
+            if (!is_array($rows1[$r]) || !is_array($rows2[$r])) {
+                continue;
+            }
+            $cols1 = array_values($rows1[$r]);
+            $cols2 = array_values($rows2[$r]);
+            $colKeys1 = array_keys($rows1[$r]);
+            $colCount = min(count($cols1), count($cols2));
+            for ($c = 0; $c < $colCount; ++$c) {
+                $arguments[$matrix1] = $cols1[$c];
+                $arguments[$matrix2] = $cols2[$c];
 
-                $value2 = $matrixValues2[$rowIndex][$columnIndex];
-                $arguments[$matrix1] = $value1;
-                $arguments[$matrix2] = $value2;
-
-                $result[$rowIndex][$columnIndex] = $method(...$arguments);
+                $result[$rowKeys1[$r]][$colKeys1[$c]] = $method(...$arguments);
             }
         }
 
