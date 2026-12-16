@@ -90,6 +90,7 @@ class Matrix
             return self::evaluateArrayArgumentsSubsetFrom([self::class, __FUNCTION__], 1, $matrix, $rowNum, $columnNum);
         }
 
+        $explicitColumnNum = $columnNum !== null;
         $rowNum = $rowNum ?? 0;
         $columnNum = $columnNum ?? 0;
         if (is_scalar($matrix)) {
@@ -109,7 +110,7 @@ class Matrix
             return $e->getMessage();
         }
 
-        if (is_array($matrix) && count($matrix) === 1 && $rowNum > 1) {
+        if (!$explicitColumnNum && is_array($matrix) && count($matrix) === 1 && $rowNum > 1) {
             $matrixKey = array_keys($matrix)[0];
             if (is_array($matrix[$matrixKey])) {
                 $tempMatrix = [];

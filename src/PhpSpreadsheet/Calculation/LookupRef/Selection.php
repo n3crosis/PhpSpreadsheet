@@ -32,15 +32,14 @@ class Selection
 
         $entryCount = count($chooseArgs) - 1;
 
-        if (is_numeric($chosenEntry)) {
-            --$chosenEntry;
-        } else {
+        if (!is_numeric($chosenEntry)) {
             return ExcelError::VALUE();
         }
-        $chosenEntry = (int) floor($chosenEntry);
-        if (($chosenEntry < 0) || ($chosenEntry > $entryCount)) {
+        $floatEntry = floor((float) $chosenEntry) - 1.0;
+        if (!is_finite($floatEntry) || $floatEntry < 0.0 || $floatEntry > (float) $entryCount) {
             return ExcelError::VALUE();
         }
+        $chosenEntry = (int) $floatEntry;
 
         if (is_array($chooseArgs[$chosenEntry])) {
             return Functions::flattenArray($chooseArgs[$chosenEntry]);

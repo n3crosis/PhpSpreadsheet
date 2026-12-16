@@ -39,9 +39,12 @@ class Replace
             $chars = Helpers::extractInt($chars, 0, 0, true);
             $oldText = Helpers::extractString($oldText, true);
             $newText = Helpers::extractString($newText, true);
-            $left = StringHelper::substring($oldText, 0, $start - 1);
+            $oldLen = StringHelper::countCharacters($oldText);
+            $startOffset = min($start - 1, $oldLen);
+            $left = StringHelper::substring($oldText, 0, $startOffset);
 
-            $right = StringHelper::substring($oldText, $start + $chars - 1, null);
+            $rightOffset = $startOffset + min($chars, $oldLen - $startOffset);
+            $right = StringHelper::substring($oldText, $rightOffset, null);
         } catch (CalcExp $e) {
             return $e->getMessage();
         }
@@ -79,6 +82,17 @@ class Replace
             $fromText = Helpers::extractString($fromText, true);
             $toText = Helpers::extractString($toText, true);
             if ($instance === null) {
+                if ($fromText !== '' && $toText !== '') {
+                    $occurrences = substr_count($text, $fromText);
+                    if ($occurrences > 0) {
+                        $textLen = StringHelper::countCharacters($text);
+                        $fromLen = StringHelper::countCharacters($fromText);
+                        $toLen = StringHelper::countCharacters($toText);
+                        if (((float) $textLen + (float) $occurrences * (float) ($toLen - $fromLen)) > (float) DataType::MAX_STRING_LENGTH) {
+                            return ExcelError::VALUE();
+                        }
+                    }
+                }
                 $returnValue = str_replace($fromText, $toText, $text);
             } else {
                 if (is_bool($instance)) {
@@ -102,6 +116,9 @@ class Replace
 
     private static function executeSubstitution(string $text, string $fromText, string $toText, int $instance): string
     {
+        if ($fromText === '') {
+            return $text;
+        }
         $pos = -1;
         while ($instance > 0) {
             $pos = mb_strpos($text, $fromText, $pos + 1, 'UTF-8');

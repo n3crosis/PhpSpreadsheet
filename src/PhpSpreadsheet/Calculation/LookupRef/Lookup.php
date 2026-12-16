@@ -4,6 +4,7 @@ namespace PhpOffice\PhpSpreadsheet\Calculation\LookupRef;
 
 use PhpOffice\PhpSpreadsheet\Calculation\ArrayEnabled;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
+use PhpOffice\PhpSpreadsheet\Shared\StringHelper;
 
 class Lookup
 {
@@ -68,9 +69,14 @@ class Lookup
             if (is_array($value)) {
                 $k = array_keys($value);
                 $key1 = $key2 = array_shift($k);
-                /** @var int $key2 */
-                ++$key2;
-                /** @var int $key1 */
+                if (is_int($key2)) {
+                    ++$key2;
+                } else {
+                    $key2Str = (string) $key2;
+                    StringHelper::stringIncrement($key2Str);
+                    $key2 = $key2Str;
+                }
+                /** @var int|string $key1 */
                 $dataValue1 = $value[$key1];
             } else {
                 $key1 = 0;
