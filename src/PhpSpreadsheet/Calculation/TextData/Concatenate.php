@@ -29,13 +29,17 @@ class Concatenate
         $aArgs = Functions::flattenArray($args);
 
         foreach ($aArgs as $arg) {
-            $value = Helpers::extractString($arg);
+            if (is_float($arg) || is_int($arg)) {
+                $value = Calculation::formatFloatForConcat($arg);
+            } else {
+                $value = Helpers::extractString($arg);
+            }
             if (ErrorValue::isError($value, true)) {
                 $returnValue = $value;
 
                 break;
             }
-            $returnValue .= Helpers::extractString($arg);
+            $returnValue .= $value;
             if (StringHelper::countCharacters($returnValue) > DataType::MAX_STRING_LENGTH) {
                 $returnValue = ExcelError::CALC();
 
@@ -106,8 +110,8 @@ class Concatenate
                     }
                     /** @var string[][] $operand1 */
                     $operand1[$row][$column]
-                        = StringHelper::convertToString($operand1[$row][$column], convertBool: true)
-                        . StringHelper::convertToString($operand2[$row][$column], convertBool: true);
+                        = self::formatScalarForConcat($operand1[$row][$column])
+                        . self::formatScalarForConcat($operand2[$row][$column]);
                     if (mb_strlen($operand1[$row][$column]) > DataType::MAX_STRING_LENGTH) {
                         $operand1 = ExcelError::CALC();
                         $errorFound = true;
@@ -119,7 +123,7 @@ class Concatenate
         } elseif (ErrorValue::isError($operand2, true) === true) {
             $operand1 = (string) $operand2;
         } else {
-            $operand1 .= StringHelper::convertToString($operand2, convertBool: true);
+            $operand1 .= self::formatScalarForConcat($operand2);
             if (mb_strlen($operand1) > DataType::MAX_STRING_LENGTH) {
                 $operand1 = ExcelError::CALC();
             }
@@ -129,10 +133,19 @@ class Concatenate
         return $operand1;
     }
 
+    private static function formatScalarForConcat(mixed $value): string
+    {
+        if (is_float($value) || is_int($value)) {
+            return Calculation::formatFloatForConcat($value);
+        }
+
+        return StringHelper::convertToString($value, convertBool: true);
+    }
+
     /**
      * TEXTJOIN.
      *
-     * @param null|string|string[] $delimiter The delimiter to use between the joined arguments
+     * @param null|float|int|string|string[] $delimiter The delimiter to use between the joined arguments
      *                         Or can be an array of values
      * @param null|bool|bool[] $ignoreEmpty true/false Flag indicating whether empty arguments should be skipped
      *                         Or can be an array of values
@@ -155,6 +168,11 @@ class Concatenate
         }
 
         $delimiter ??= '';
+        if (is_float($delimiter) || is_int($delimiter)) {
+            $delimiter = Calculation::formatFloatForConcat($delimiter);
+        } else {
+            $delimiter = (string) $delimiter;
+        }
         $ignoreEmpty ??= true;
         /** @var mixed[] */
         $aArgs = Functions::flattenArray($args);
@@ -182,6 +200,8 @@ class Concatenate
                 unset($aArgs[$key]);
             } elseif (is_bool($arg)) {
                 $arg = Helpers::convertBooleanValue($arg);
+            } elseif (is_float($arg) || is_int($arg)) {
+                $arg = Calculation::formatFloatForConcat($arg);
             }
         }
 

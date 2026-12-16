@@ -116,6 +116,9 @@ class Text
         if (ErrorValue::isError($text, true)) {
             return StringHelper::convertToString($text);
         }
+        if (is_float($text) || is_int($text)) {
+            $text = Calculation::formatFloatForConcat($text);
+        }
 
         $flags = self::matchFlags($matchMode);
 
@@ -189,20 +192,30 @@ class Text
      */
     private static function buildDelimiter($delimiter): string
     {
-        $valueSet = Functions::flattenArray($delimiter);
+        if (is_array($delimiter)) {
+            $valueSet = Functions::flattenArray($delimiter);
+            if (count($valueSet) > 1) {
+                $quotedDelimiters = array_map(
+                    static fn (mixed $item): string => preg_quote(
+                        (is_float($item) || is_int($item))
+                            ? Calculation::formatFloatForConcat($item)
+                            : StringHelper::convertToString($item),
+                        '/'
+                    ),
+                    $valueSet
+                );
+                $delimiters = implode('|', $quotedDelimiters);
 
-        if (is_array($delimiter) && count($valueSet) > 1) {
-            /** @var array<?string> $valueSet */
-            $quotedDelimiters = array_map(
-                fn (?string $delimiter): string => preg_quote($delimiter ?? '', '/'),
-                $valueSet
-            );
-            $delimiters = implode('|', $quotedDelimiters);
-
-            return '(' . $delimiters . ')';
+                return '(' . $delimiters . ')';
+            }
         }
 
-        return '(' . preg_quote(StringHelper::convertToString(Functions::flattenSingleValue($delimiter)), '/') . ')';
+        $single = is_array($delimiter) ? Functions::flattenSingleValue($delimiter) : $delimiter;
+        $singleStr = (is_float($single) || is_int($single))
+            ? Calculation::formatFloatForConcat($single)
+            : StringHelper::convertToString($single);
+
+        return '(' . preg_quote($singleStr, '/') . ')';
     }
 
     private static function matchFlags(bool $matchMode): string
@@ -233,6 +246,9 @@ class Text
         if (is_bool($cellValue)) {
             return Calculation::getLocaleBoolean($cellValue ? 'TRUE' : 'FALSE');
         }
+        if (is_float($cellValue) || is_int($cellValue)) {
+            return Calculation::formatFloatForConcat($cellValue);
+        }
 
         return StringHelper::convertToString($cellValue);
     }
@@ -243,6 +259,8 @@ class Text
             return Calculation::FORMULA_STRING_QUOTE . $cellValue . Calculation::FORMULA_STRING_QUOTE;
         } elseif (is_bool($cellValue)) {
             return Calculation::getLocaleBoolean($cellValue ? 'TRUE' : 'FALSE');
+        } elseif (is_float($cellValue) || is_int($cellValue)) {
+            return Calculation::formatFloatForConcat($cellValue);
         }
 
         return StringHelper::convertToString($cellValue);

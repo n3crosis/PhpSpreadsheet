@@ -140,6 +140,21 @@ class Calculation extends CalculationLocale
 
     private bool $suppressFormulaErrors = false;
 
+    private bool $lastFormulaResultIsTextCell = false;
+
+    private bool $lastFormulaResultIsUnwrappedCell = false;
+
+    /** @var array<int|string, mixed>|bool */
+    private array|bool $lastFormulaResultTextMask = false;
+
+    private ?Worksheet $lastFormulaResultTargetSheet = null;
+
+    /** @var array<string, array<string, array<int|string, mixed>|bool>> */
+    private array $cellResultIsTextCache = [];
+
+    /** @var array<string, array<string, array<int|string, mixed>|bool>> */
+    private array $cellAnchorTextMaskCache = [];
+
     private bool $processingAnchorArray = false;
 
     /**
@@ -382,6 +397,8 @@ class Calculation extends CalculationLocale
     public function clearCalculationCache(): void
     {
         $this->calculationCache = [];
+        $this->cellResultIsTextCache = [];
+        $this->cellAnchorTextMaskCache = [];
     }
 
     /**
@@ -427,9 +444,13 @@ class Calculation extends CalculationLocale
      */
     public function clearCalculationCacheForWorksheet(string $worksheetName): void
     {
-        if (isset($this->calculationCache[$worksheetName])) {
-            unset($this->calculationCache[$worksheetName]);
+        foreach (array_keys($this->calculationCache) as $cacheKey) {
+            $lastBang = strrpos($cacheKey, '!');
+            if ($lastBang !== false && substr($cacheKey, 0, $lastBang) === $worksheetName) {
+                unset($this->calculationCache[$cacheKey]);
+            }
         }
+        unset($this->cellResultIsTextCache[$worksheetName], $this->cellAnchorTextMaskCache[$worksheetName]);
     }
 
     /**
@@ -437,9 +458,23 @@ class Calculation extends CalculationLocale
      */
     public function renameCalculationCacheForWorksheet(string $fromWorksheetName, string $toWorksheetName): void
     {
-        if (isset($this->calculationCache[$fromWorksheetName])) {
-            $this->calculationCache[$toWorksheetName] = &$this->calculationCache[$fromWorksheetName];
-            unset($this->calculationCache[$fromWorksheetName]);
+        if ($fromWorksheetName === $toWorksheetName) {
+            return;
+        }
+        foreach (array_keys($this->calculationCache) as $cacheKey) {
+            $lastBang = strrpos($cacheKey, '!');
+            if ($lastBang !== false && substr($cacheKey, 0, $lastBang) === $fromWorksheetName) {
+                $this->calculationCache[$toWorksheetName . substr($cacheKey, $lastBang)] = $this->calculationCache[$cacheKey];
+                unset($this->calculationCache[$cacheKey]);
+            }
+        }
+        if (isset($this->cellResultIsTextCache[$fromWorksheetName])) {
+            $this->cellResultIsTextCache[$toWorksheetName] = $this->cellResultIsTextCache[$fromWorksheetName];
+            unset($this->cellResultIsTextCache[$fromWorksheetName]);
+        }
+        if (isset($this->cellAnchorTextMaskCache[$fromWorksheetName])) {
+            $this->cellAnchorTextMaskCache[$toWorksheetName] = $this->cellAnchorTextMaskCache[$fromWorksheetName];
+            unset($this->cellAnchorTextMaskCache[$fromWorksheetName]);
         }
     }
 
@@ -494,14 +529,22 @@ class Calculation extends CalculationLocale
      *
      * @param mixed[] $arg
      */
-    private function restoreCellReferenceShape(string $functionName, array $arg, mixed $value): mixed
+    private function restoreCellReferenceShape(string $functionName, int $argIndex, array $arg, mixed $value): mixed
     {
+        $shouldRestore = in_array($functionName, ['MAX', 'MIN', 'SUM'], true)
+            || match ($functionName) {
+                'COUNTBLANK', 'COUNTIF' => $argIndex === 0,
+                'SUMIF', 'AVERAGEIF' => $argIndex === 0 || $argIndex === 2,
+                'COUNTIFS' => $argIndex % 2 === 0,
+                'SUMIFS', 'AVERAGEIFS', 'MAXIFS', 'MINIFS' => $argIndex === 0 || $argIndex % 2 === 1,
+                default => false,
+            };
         if (
             $arg['type'] !== 'Cell Value'
             || is_array($value)
             || !is_string($arg['reference'])
             || $this->getInstanceArrayReturnType() !== self::RETURN_ARRAY_AS_ARRAY
-            || !in_array($functionName, ['MAX', 'MIN', 'SUM'], true)
+            || !$shouldRestore
         ) {
             return $value;
         }
@@ -739,15 +782,30 @@ class Calculation extends CalculationLocale
      */
     public function calculateFormulaValue(string $formula, ?string $cellID = null, ?Cell $cell = null, bool $ignoreQuotePrefix = false): mixed
     {
+        $this->lastFormulaResultIsTextCell = false;
+        $this->lastFormulaResultIsUnwrappedCell = false;
+        $this->lastFormulaResultTextMask = false;
+        $this->lastFormulaResultTargetSheet = null;
         $cellValue = null;
+        $pCellParent = ($cell !== null) ? $cell->getWorksheet() : null;
+        $wsTitle = ($pCellParent !== null) ? $pCellParent->getTitle() : "\x00Wrk";
+        $upperCellID = ($cellID !== null) ? strtoupper($cellID) : null;
 
         //  Quote-Prefixed cell values cannot be formulae, but are treated as strings
         if ($cell !== null && $ignoreQuotePrefix === false && $cell->getStyle()->getQuotePrefix() === true) {
+            if ($upperCellID !== null) {
+                unset($this->cellResultIsTextCache[$wsTitle][$upperCellID], $this->cellAnchorTextMaskCache[$wsTitle][$upperCellID]);
+            }
+
             return self::wrapResult((string) $formula);
         }
 
         // https://www.reddit.com/r/excel/comments/chr41y/cmd_formula_stopped_working_since_last_update/
         if (preg_match('/^=\s*cmd\s*\|/miu', $formula) !== 0) {
+            if ($upperCellID !== null) {
+                unset($this->cellResultIsTextCache[$wsTitle][$upperCellID], $this->cellAnchorTextMaskCache[$wsTitle][$upperCellID]);
+            }
+
             return ExcelError::REF(); // returns #BLOCKED in newer versions
         }
 
@@ -755,19 +813,32 @@ class Calculation extends CalculationLocale
         //    We simply return the cell value if not
         $formula = trim($formula);
         if ($formula === '' || $formula[0] !== '=') {
+            if ($upperCellID !== null) {
+                unset($this->cellResultIsTextCache[$wsTitle][$upperCellID], $this->cellAnchorTextMaskCache[$wsTitle][$upperCellID]);
+            }
+
             return self::wrapResult($formula);
         }
         $formula = ltrim(substr($formula, 1));
         if (!isset($formula[0])) {
+            if ($upperCellID !== null) {
+                unset($this->cellResultIsTextCache[$wsTitle][$upperCellID], $this->cellAnchorTextMaskCache[$wsTitle][$upperCellID]);
+            }
+
             return self::wrapResult($formula);
         }
 
-        $pCellParent = ($cell !== null) ? $cell->getWorksheet() : null;
-        $wsTitle = ($pCellParent !== null) ? $pCellParent->getTitle() : "\x00Wrk";
         $wsCellReference = $wsTitle . '!' . $cellID;
 
         if (($cellID !== null) && ($this->getValueFromCache($wsCellReference, $cellValue))) {
+            $cachedMask = $this->cellResultIsTextCache[$wsTitle][$upperCellID] ?? false;
+            $this->lastFormulaResultTextMask = $cachedMask;
+            $this->lastFormulaResultIsTextCell = self::isFirstElementTrueTextMask($cachedMask);
+
             return $cellValue;
+        }
+        if ($upperCellID !== null) {
+            unset($this->cellResultIsTextCache[$wsTitle][$upperCellID], $this->cellAnchorTextMaskCache[$wsTitle][$upperCellID]);
         }
         $this->debugLog->writeDebugLog('Evaluating formula for cell %s', $wsCellReference);
 
@@ -804,6 +875,9 @@ class Calculation extends CalculationLocale
         // Save to calculation cache
         if ($cellID !== null) {
             $this->saveValueToCache($wsCellReference, $cellValue);
+            $upperSavedId = strtoupper($cellID);
+            $this->cellResultIsTextCache[$wsTitle][$upperSavedId] = $this->lastFormulaResultTextMask;
+            $this->cellAnchorTextMaskCache[$wsTitle][$upperSavedId] = $this->lastFormulaResultTextMask;
         }
 
         //    Return the calculated value
@@ -960,6 +1034,7 @@ class Calculation extends CalculationLocale
      */
     private static function resizeMatricesExtend(array &$matrix1, array &$matrix2, int $matrix1Rows, int $matrix1Columns, int $matrix2Rows, int $matrix2Columns): void
     {
+        $maxColumns = max($matrix1Columns, $matrix2Columns);
         if (($matrix2Columns < $matrix1Columns) || ($matrix2Rows < $matrix1Rows)) {
             if ($matrix2Columns < $matrix1Columns) {
                 for ($i = 0; $i < $matrix2Rows; ++$i) {
@@ -971,7 +1046,7 @@ class Calculation extends CalculationLocale
                 }
             }
             if ($matrix2Rows < $matrix1Rows) {
-                $x = ($matrix2Rows === 1) ? $matrix2[0] : array_fill(0, $matrix2Columns, null);
+                $x = ($matrix2Rows === 1) ? $matrix2[0] : array_fill(0, $maxColumns, null);
                 for ($i = $matrix2Rows; $i < $matrix1Rows; ++$i) {
                     $matrix2[$i] = $x;
                 }
@@ -989,7 +1064,7 @@ class Calculation extends CalculationLocale
                 }
             }
             if ($matrix1Rows < $matrix2Rows) {
-                $x = ($matrix1Rows === 1) ? $matrix1[0] : array_fill(0, $matrix2Columns, null);
+                $x = ($matrix1Rows === 1) ? $matrix1[0] : array_fill(0, $maxColumns, null);
                 for ($i = $matrix1Rows; $i < $matrix2Rows; ++$i) {
                     $matrix1[$i] = $x;
                 }
@@ -1593,8 +1668,10 @@ class Calculation extends CalculationLocale
                             $stackItemReference = $val;
                         }
                     } elseif ($opCharacter === self::FORMULA_STRING_QUOTE) {
-                        //    UnEscape any quotes within the string
-                        $val = self::wrapResult(str_replace('""', self::FORMULA_STRING_QUOTE, StringHelper::convertToString(self::unwrapResult($val))));
+                        //    UnEscape any quotes within the string while preserving outer quotes for literal error-shaped strings
+                        $val = self::FORMULA_STRING_QUOTE
+                            . str_replace('""', self::FORMULA_STRING_QUOTE, StringHelper::convertToString(self::unwrapResult($val)))
+                            . self::FORMULA_STRING_QUOTE;
                     } elseif (isset(self::EXCEL_CONSTANTS[trim(strtoupper($val))])) {
                         $stackItemType = 'Constant';
                         $excelConstant = trim(strtoupper($val));
@@ -1641,6 +1718,8 @@ class Calculation extends CalculationLocale
                         } else {
                             $val = (int) $val;
                         }
+                    } elseif (str_starts_with($val, '#') && Information\ErrorValue::isError(strtoupper($val))) {
+                        $val = strtoupper($val);
                     }
 
                     $details = $stack->getStackItem($stackItemType, $val, $stackItemReference);
@@ -1731,9 +1810,16 @@ class Calculation extends CalculationLocale
             /** @var int|string */
             $rowKey = array_shift($rKeys);
             if (is_array($operand[$rowKey]) === false) {
-                $operandData['value'] = $operand[$rowKey];
+                if (count($operand) === 1) {
+                    $operandData['value'] = $operand[$rowKey];
+                    if (isset($operandData['textMask']) && is_array($operandData['textMask'])) {
+                        $operandData['textMask'] = self::isFirstElementTrueTextMask($operandData['textMask']);
+                    }
 
-                return $operand[$rowKey];
+                    return $operand[$rowKey];
+                }
+
+                return $operand;
             }
 
             $cKeys = array_keys(array_keys($operand[$rowKey]));
@@ -1759,6 +1845,9 @@ class Calculation extends CalculationLocale
      */
     private function processTokenStack(false|array $tokens, ?string $cellID = null, ?Cell $cell = null)
     {
+        $this->lastFormulaResultIsTextCell = false;
+        $this->lastFormulaResultIsUnwrappedCell = false;
+        $this->lastFormulaResultTargetSheet = null;
         if ($tokens === false) {
             return false;
         }
@@ -1775,6 +1864,7 @@ class Calculation extends CalculationLocale
         $fakedForBranchPruning = [];
         // help us to know when pruning ['branchTestId' => true/false]
         $branchStore = [];
+        $lastTokenIdx = array_key_last($tokens);
         //    Loop through each token in turn
         foreach ($tokens as $tokenIdx => $tokenData) {
             /** @var mixed[] $tokenData */
@@ -1899,6 +1989,8 @@ class Calculation extends CalculationLocale
                     return $this->raiseFormulaError('Internal error - Operand value missing from stack');
                 }
 
+                $op1FromArray = is_array($operand1Data['value']);
+                $op2FromArray = is_array($operand2Data['value']);
                 $operand1 = self::dataTestReference($operand1Data);
                 $operand2 = self::dataTestReference($operand2Data);
 
@@ -1918,7 +2010,11 @@ class Calculation extends CalculationLocale
                     case '<=': // Less than or Equal to
                     case '=': // Equality
                     case '<>': // Inequality
-                        $result = $this->executeBinaryComparisonOperation($operand1, $operand2, (string) $token, $stack);
+                        $op1Mask = self::extractTextMaskFromStackItem($operand1Data);
+                        $op2Mask = self::extractTextMaskFromStackItem($operand2Data);
+                        $op1Wrapped = !$op1FromArray && !($operand1Data['type'] === 'Cell Value' && !($operand1Data['wrappedString'] ?? false));
+                        $op2Wrapped = !$op2FromArray && !($operand2Data['type'] === 'Cell Value' && !($operand2Data['wrappedString'] ?? false));
+                        $result = $this->executeBinaryComparisonOperation($operand1, $operand2, (string) $token, $stack, false, $op1Mask, $op2Mask, $op1Wrapped, $op2Wrapped);
                         if (isset($storeKey)) {
                             $branchStore[$storeKey] = $result;
                         }
@@ -2017,7 +2113,18 @@ class Calculation extends CalculationLocale
                             }
 
                             $this->debugLog->writeDebugLog('Evaluation Result is %s', $this->showTypeDetails($cellValue));
-                            $stack->push('Cell Reference', $cellValue, $cellRef);
+                            $rangeSheet = $this->spreadsheet->getSheetByName($sheet1);
+                            $rangeStackItem = $stack->getStackItem('Cell Reference', $cellValue, $cellRef);
+                            if ($rangeSheet !== null) {
+                                $rangeStackItem['targetSheet'] = $rangeSheet;
+                            }
+                            $rangeMask = self::isCoordinateTextCell($rangeSheet, $cellRef)
+                                ? true
+                                : self::buildRangeTextMask($cellValue, $rangeSheet);
+                            if ($rangeMask !== false) {
+                                $rangeStackItem['textMask'] = $rangeMask;
+                            }
+                            $stack->pushStackItem($rangeStackItem);
                         } else {
                             $this->debugLog->writeDebugLog('Evaluation Result is a #REF! Error');
                             $stack->push('Error', ExcelError::REF(), null);
@@ -2029,7 +2136,7 @@ class Calculation extends CalculationLocale
                     case '*':            //    Multiplication
                     case '/':            //    Division
                     case '^':            //    Exponential
-                        $result = $this->executeNumericBinaryOperation($operand1, $operand2, $token, $stack);
+                        $result = $this->executeNumericBinaryOperation($operand1, $operand2, $token, $stack, $tokenIdx === $lastTokenIdx);
                         if (isset($storeKey)) {
                             $branchStore[$storeKey] = $result;
                         }
@@ -2039,58 +2146,94 @@ class Calculation extends CalculationLocale
                         //    If either of the operands is a matrix, we need to treat them both as matrices
                         //        (converting the other operand to a matrix if need be); then perform the required
                         //        matrix operation
-                        $operand1 = self::boolToString($operand1);
-                        $operand2 = self::boolToString($operand2);
+                        $op1Mask = self::extractTextMaskFromStackItem($operand1Data);
+                        $op2Mask = self::extractTextMaskFromStackItem($operand2Data);
+                        if (!is_array($operand1) && is_array($op1Mask)) {
+                            $op1Mask = self::isFirstElementTrueTextMask($op1Mask);
+                        }
+                        if (!is_array($operand2) && is_array($op2Mask)) {
+                            $op2Mask = self::isFirstElementTrueTextMask($op2Mask);
+                        }
+                        $operand1 = self::floatToConcatString(self::boolToString($operand1));
+                        $operand2 = self::floatToConcatString(self::boolToString($operand2));
+                        $concatResultMask = false;
                         if (is_array($operand1) || is_array($operand2)) {
-                            if (is_string($operand1)) {
+                            if (is_string($operand1) && !$op1FromArray && !($operand1Data['type'] === 'Cell Value' && !($operand1Data['wrappedString'] ?? false))) {
                                 $operand1 = self::unwrapResult($operand1);
                             }
-                            if (is_string($operand2)) {
+                            if (is_string($operand2) && !$op2FromArray && !($operand2Data['type'] === 'Cell Value' && !($operand2Data['wrappedString'] ?? false))) {
                                 $operand2 = self::unwrapResult($operand2);
                             }
                             //    Ensure that both operands are arrays/matrices
-                            [$rows, $columns] = self::checkMatrixOperands($operand1, $operand2, 2);
+                            [$rows, $columns] = self::checkMatrixOperands($operand1, $operand2, 3);
+                            /** @var int $rows */
+                            /** @var int $columns */
+                            $op1Grid = self::normalizeMaskGrid($op1Mask, $rows, $columns);
+                            $op2Grid = self::normalizeMaskGrid($op2Mask, $rows, $columns);
+                            $resultMaskGrid = [];
+                            $hasText = false;
 
                             for ($row = 0; $row < $rows; ++$row) {
+                                $resultMaskGrid[$row] = [];
                                 for ($column = 0; $column < $columns; ++$column) {
                                     /** @var mixed[][] $operand1 */
-                                    $op1x = self::boolToString($operand1[$row][$column]);
+                                    $op1Raw = is_array($operand1[$row][$column]) ? Functions::flattenSingleValue($operand1[$row][$column]) : $operand1[$row][$column];
+                                    $op1x = self::floatToConcatString(self::boolToString($op1Raw));
                                     /** @var mixed[][] $operand2 */
-                                    $op2x = self::boolToString($operand2[$row][$column]);
-                                    if (Information\ErrorValue::isError($op1x)) {
-                                        // no need to do anything
-                                    } elseif (Information\ErrorValue::isError($op2x)) {
+                                    $op2Raw = is_array($operand2[$row][$column]) ? Functions::flattenSingleValue($operand2[$row][$column]) : $operand2[$row][$column];
+                                    $op2x = self::floatToConcatString(self::boolToString($op2Raw));
+                                    $op1CellRaw = $op1Grid[$row][$column];
+                                    $op2CellRaw = $op2Grid[$row][$column];
+                                    $op1CellIsText = self::isFirstElementTrueTextMask((is_bool($op1CellRaw) || is_array($op1CellRaw)) ? $op1CellRaw : false);
+                                    $op2CellIsText = self::isFirstElementTrueTextMask((is_bool($op2CellRaw) || is_array($op2CellRaw)) ? $op2CellRaw : false);
+                                    if (!$op1CellIsText && Information\ErrorValue::isError($op1x, true)) {
+                                        $operand1[$row][$column] = $op1x;
+                                        $resultMaskGrid[$row][$column] = false;
+                                    } elseif (!$op2CellIsText && Information\ErrorValue::isError($op2x, true)) {
                                         $operand1[$row][$column] = $op2x;
+                                        $resultMaskGrid[$row][$column] = false;
                                     } else {
-                                        /** @var string $op1x */
-                                        /** @var string $op2x */
                                         $operand1[$row][$column]
                                             = StringHelper::substring(
-                                                $op1x . $op2x,
+                                                StringHelper::convertToString($op1x) . StringHelper::convertToString($op2x),
                                                 0,
                                                 DataType::MAX_STRING_LENGTH
                                             );
+                                        $resultMaskGrid[$row][$column] = true;
+                                        $hasText = true;
                                     }
                                 }
                             }
                             $result = $operand1;
+                            if ($hasText) {
+                                $concatResultMask = $resultMaskGrid;
+                            }
                         } else {
-                            if (Information\ErrorValue::isError($operand1)) {
-                                $result = $operand1;
-                            } elseif (Information\ErrorValue::isError($operand2)) {
-                                $result = $operand2;
+                            $op1IsTextCell = self::isFirstElementTrueTextMask($op1Mask);
+                            $op2IsTextCell = self::isFirstElementTrueTextMask($op2Mask);
+                            $op1Unwrapped = ($op1FromArray || ($operand1Data['type'] === 'Cell Value' && !($operand1Data['wrappedString'] ?? false))) ? $operand1 : self::unwrapResult($operand1);
+                            $op2Unwrapped = ($op2FromArray || ($operand2Data['type'] === 'Cell Value' && !($operand2Data['wrappedString'] ?? false))) ? $operand2 : self::unwrapResult($operand2);
+                            if (!$op1IsTextCell && Information\ErrorValue::isError($op1Unwrapped, true)) {
+                                $result = $op1Unwrapped;
+                            } elseif (!$op2IsTextCell && Information\ErrorValue::isError($op2Unwrapped, true)) {
+                                $result = $op2Unwrapped;
                             } else {
-                                $result = str_replace('""', self::FORMULA_STRING_QUOTE, self::unwrapResult($operand1) . self::unwrapResult($operand2)); //* @phpstan-ignore binaryOp.invalid (unwrapresult can return mixed rather than string)
+                                $result = StringHelper::convertToString($op1Unwrapped) . StringHelper::convertToString($op2Unwrapped);
                                 $result = StringHelper::substring(
                                     $result,
                                     0,
                                     DataType::MAX_STRING_LENGTH
                                 );
                                 $result = self::FORMULA_STRING_QUOTE . $result . self::FORMULA_STRING_QUOTE;
+                                $concatResultMask = true;
                             }
                         }
                         $this->debugLog->writeDebugLog('Evaluation Result is %s', $this->showTypeDetails($result));
-                        $stack->push('Value', $result);
+                        $concatStackItem = $stack->getStackItem('Value', $result);
+                        if ($concatResultMask !== false) {
+                            $concatStackItem['textMask'] = $concatResultMask;
+                        }
+                        $stack->pushStackItem($concatStackItem);
 
                         if (isset($storeKey)) {
                             $branchStore[$storeKey] = $result;
@@ -2180,6 +2323,7 @@ class Calculation extends CalculationLocale
                    Probably delete this block later.
                    Until delete happens, turn code coverage off.
                 */
+                $cellRefTargetSheet = $pCellWorksheet;
                 if (isset($matches[self::$matchIndex8])) {
                     // @codeCoverageIgnoreStart
                     if ($cell === null) {
@@ -2197,7 +2341,8 @@ class Calculation extends CalculationLocale
                             $matches[2] = trim($matches[2], "\"'");
                             $this->debugLog->writeDebugLog('Evaluating Cell Range %s in worksheet %s', $cellRef, $matches[2]);
                             if ($pCellParent !== null && $this->spreadsheet !== null) {
-                                $cellValue = $this->extractCellRange($cellRef, $this->spreadsheet->getSheetByName($matches[2]), false);
+                                $cellRefTargetSheet = $this->spreadsheet->getSheetByName($matches[2]);
+                                $cellValue = $this->extractCellRange($cellRef, $cellRefTargetSheet, false);
                             } else {
                                 return $this->raiseFormulaError('Unable to access Cell Reference');
                             }
@@ -2229,6 +2374,7 @@ class Calculation extends CalculationLocale
                             $this->debugLog->writeDebugLog('Evaluating Cell %s in worksheet %s', $cellRef, $matches[2]);
                             if ($pCellParent !== null && $this->spreadsheet !== null) {
                                 $cellSheet = $this->spreadsheet->getSheetByName($matches[2]);
+                                $cellRefTargetSheet = $cellSheet;
                                 if ($cellSheet && !$cellSheet->cellExists($cellRef)) {
                                     try {
                                         $cellSheet->setCellValue($cellRef, null);
@@ -2260,19 +2406,38 @@ class Calculation extends CalculationLocale
                     }
                 }
 
+                $rawCellValue = $cellValue;
+                $isCellText = self::isCoordinateTextCell($cellRefTargetSheet, $cellRef);
+                $cellWrapped = false;
                 if ($this->getInstanceArrayReturnType() === self::RETURN_ARRAY_AS_ARRAY && !$this->processingAnchorArray && is_array($cellValue)) {
                     while (is_array($cellValue)) {
                         $cellValue = array_shift($cellValue);
                     }
-                    if (is_string($cellValue)) {
-                        $cellValue = Preg::replace('/"/', '""', $cellValue);
+                    $rawCellValue = $cellValue;
+                    if (
+                        is_string($cellValue)
+                        && $cellValue !== Functions::NOT_YET_IMPLEMENTED
+                        && ($isCellText || !Information\ErrorValue::isError($cellValue, true))
+                    ) {
+                        $cellValue = self::FORMULA_STRING_QUOTE . $cellValue . self::FORMULA_STRING_QUOTE;
+                        $cellWrapped = true;
                     }
                     $this->debugLog->writeDebugLog('Scalar Result for cell %s is %s', $cellRef, $this->showTypeDetails($cellValue));
                 }
                 $this->processingAnchorArray = false;
-                $stack->push('Cell Value', $cellValue, $cellRef);
+                $cellStackItem = $stack->getStackItem('Cell Value', $cellValue, $cellRef);
+                if ($cellWrapped) {
+                    $cellStackItem['wrappedString'] = true;
+                }
+                if ($cellRefTargetSheet !== null) {
+                    $cellStackItem['targetSheet'] = $cellRefTargetSheet;
+                }
+                if ($isCellText) {
+                    $cellStackItem['textMask'] = true;
+                }
+                $stack->pushStackItem($cellStackItem);
                 if (isset($storeKey)) {
-                    $branchStore[$storeKey] = $cellValue;
+                    $branchStore[$storeKey] = $rawCellValue;
                 }
             } elseif (preg_match('/^' . self::CALCULATION_REGEXP_FUNCTION . '$/miu', StringHelper::convertToString($token ?? ''), $matches)) {
                 // if the token is a function, pop arguments off the stack, hand them to the function, and push the result back on
@@ -2305,10 +2470,14 @@ class Calculation extends CalculationLocale
                     $args = $argArrayVals = [];
                     $emptyArguments = [];
                     $argReferences = [];
+                    $argTextMasks = [];
+                    $argTargetSheets = [];
                     for ($i = 0; $i < $argCount; ++$i) {
                         $arg = $stack->pop();
                         $a = $argCount - $i - 1;
                         $argReferences[$a] = is_array($arg) && is_string($arg['reference'] ?? null) ? $arg['reference'] : null;
+                        $argTargetSheets[$a] = is_array($arg) && ($arg['targetSheet'] ?? null) instanceof Worksheet ? $arg['targetSheet'] : null;
+                        $argTextMasks[$a] = self::extractTextMaskFromStackItem($arg);
                         if (
                             ($passByReference)
                             && (isset($phpSpreadsheetFunctions[$functionName]['passByReference'][$a])) //* @phpstan-ignore offsetAccess.nonOffsetAccessible (possibly need to pass 2 arguments to isset)
@@ -2352,7 +2521,8 @@ class Calculation extends CalculationLocale
                                 $this->debugLog->writeDebugLog('Empty Argument reevaluated as 0');
                             } else {
                                 $emptyArguments[] = $arg['type'] === 'Empty Argument';
-                                $args[] = $this->restoreCellReferenceShape($functionName, $arg, self::unwrapResult($arg['value']));
+                                $argRawVal = ($arg['type'] === 'Cell Value' && !($arg['wrappedString'] ?? false)) ? $arg['value'] : self::unwrapResult($arg['value']);
+                                $args[] = $this->restoreCellReferenceShape($functionName, $a, $arg, $argRawVal);
                             }
                             if ($functionName !== 'MKMATRIX') {
                                 $argArrayVals[] = $this->showValue($arg['value']);
@@ -2408,7 +2578,17 @@ class Calculation extends CalculationLocale
                     if ($functionName !== 'MKMATRIX') {
                         $this->debugLog->writeDebugLog('Evaluation Result for %s() function call is %s', self::localeFunc($functionName), $this->showTypeDetails($result));
                     }
-                    $stack->push('Value', self::wrapResult($result), self::referenceReturnedByFunction($functionName, $args, $argReferences));
+                    $fnRef = self::referenceReturnedByFunction($functionName, $args, $argReferences);
+                    $fnStackItem = $stack->getStackItem('Value', self::wrapResult($result), $fnRef);
+                    $fnTargetSheet = $this->resolveFunctionTargetSheet($functionName, $args, $argReferences, $argTargetSheets, $pCellWorksheet);
+                    if ($fnTargetSheet !== null) {
+                        $fnStackItem['targetSheet'] = $fnTargetSheet;
+                    }
+                    $fnTextMask = $this->resolveFunctionTextMask($functionName, $args, $argTextMasks, $result, $fnTargetSheet, $argReferences, $argTargetSheets);
+                    if ($fnTextMask !== false) {
+                        $fnStackItem['textMask'] = $fnTextMask;
+                    }
+                    $stack->pushStackItem($fnStackItem);
                     if (isset($storeKey)) {
                         $branchStore[$storeKey] = $result;
                     }
@@ -2482,9 +2662,18 @@ class Calculation extends CalculationLocale
         if ($stack->count() != 1) {
             return $this->raiseFormulaError('internal error');
         }
-        /** @var array<string, array<int, mixed>|false|string> */
+        /** @var array<string, mixed> */
         $output = $stack->pop();
-        $output = $output['value'];
+        $rawOutputVal = $output['value'];
+        $finalMask = self::extractTextMaskFromStackItem($output);
+        $this->lastFormulaResultTextMask = $finalMask;
+        $this->lastFormulaResultIsTextCell = self::isFirstElementTrueTextMask($finalMask);
+        $this->lastFormulaResultIsUnwrappedCell = ($output['type'] ?? null) === 'Cell Value' && !is_array($rawOutputVal) && !($output['wrappedString'] ?? false);
+        $this->lastFormulaResultTargetSheet = ($output['targetSheet'] ?? null) instanceof Worksheet
+            ? $output['targetSheet']
+            : null;
+        /** @var array<int, mixed>|false|string $output */
+        $output = $rawOutputVal;
 
         return $output;
     }
@@ -2527,15 +2716,20 @@ class Calculation extends CalculationLocale
         return true;
     }
 
-    /** @return mixed[] */
-    private function executeArrayComparison(mixed $operand1, mixed $operand2, string $operation, Stack &$stack, bool $recursingArrays): array
+    /**
+     * @param array<int|string, mixed>|bool $op1IsLiteral
+     * @param array<int|string, mixed>|bool $op2IsLiteral
+     *
+     * @return mixed[]
+     */
+    private function executeArrayComparison(mixed $operand1, mixed $operand2, string $operation, Stack &$stack, bool $recursingArrays, array|bool $op1IsLiteral = false, array|bool $op2IsLiteral = false, bool $op1Wrapped = true, bool $op2Wrapped = true): array
     {
         $result = [];
         if (!is_array($operand2) && is_array($operand1)) {
             // Operand 1 is an array, Operand 2 is a scalar
             foreach ($operand1 as $x => $operandData) {
                 $this->debugLog->writeDebugLog('Evaluating Comparison %s %s %s', $this->showValue($operandData), $operation, $this->showValue($operand2));
-                $this->executeBinaryComparisonOperation($operandData, $operand2, $operation, $stack);
+                $this->executeBinaryComparisonOperation($operandData, $operand2, $operation, $stack, false, self::indexMaskAt($op1IsLiteral, $x), $op2IsLiteral, false, $op2Wrapped);
                 /** @var array<string, mixed> $r */
                 $r = $stack->pop();
                 $result[$x] = $r['value'];
@@ -2544,7 +2738,7 @@ class Calculation extends CalculationLocale
             // Operand 1 is a scalar, Operand 2 is an array
             foreach ($operand2 as $x => $operandData) {
                 $this->debugLog->writeDebugLog('Evaluating Comparison %s %s %s', $this->showValue($operand1), $operation, $this->showValue($operandData));
-                $this->executeBinaryComparisonOperation($operand1, $operandData, $operation, $stack);
+                $this->executeBinaryComparisonOperation($operand1, $operandData, $operation, $stack, false, $op1IsLiteral, self::indexMaskAt($op2IsLiteral, $x), $op1Wrapped, false);
                 /** @var array<string, mixed> $r */
                 $r = $stack->pop();
                 $result[$x] = $r['value'];
@@ -2552,11 +2746,15 @@ class Calculation extends CalculationLocale
         } elseif (is_array($operand2) /*&& is_array($operand1)*/) {
             // Operand 1 and Operand 2 are both arrays
             if (!$recursingArrays) {
-                self::checkMatrixOperands($operand1, $operand2, 2);
+                [$rows, $columns] = self::checkMatrixOperands($operand1, $operand2, 3);
+                /** @var int $rows */
+                /** @var int $columns */
+                $op1IsLiteral = self::normalizeMaskGrid($op1IsLiteral, $rows, $columns);
+                $op2IsLiteral = self::normalizeMaskGrid($op2IsLiteral, $rows, $columns);
             }
             foreach ($operand1 as $x => $operandData) {
                 $this->debugLog->writeDebugLog('Evaluating Comparison %s %s %s', $this->showValue($operandData), $operation, $this->showValue($operand2[$x]));
-                $this->executeBinaryComparisonOperation($operandData, $operand2[$x], $operation, $stack, true);
+                $this->executeBinaryComparisonOperation($operandData, $operand2[$x], $operation, $stack, !$recursingArrays, self::indexMaskAt($op1IsLiteral, $x), self::indexMaskAt($op2IsLiteral, $x), false, false);
                 /** @var array<string, mixed> $r */
                 $r = $stack->pop();
                 $result[$x] = $r['value'];
@@ -2572,15 +2770,28 @@ class Calculation extends CalculationLocale
         return $result;
     }
 
-    /** @return array<mixed>|bool|string */
-    private function executeBinaryComparisonOperation(mixed $operand1, mixed $operand2, string $operation, Stack &$stack, bool $recursingArrays = false): array|bool|string
+    /**
+     * @param array<int|string, mixed>|bool $op1IsLiteral
+     * @param array<int|string, mixed>|bool $op2IsLiteral
+     *
+     * @return array<mixed>|bool|string
+     */
+    private function executeBinaryComparisonOperation(mixed $operand1, mixed $operand2, string $operation, Stack &$stack, bool $recursingArrays = false, array|bool $op1IsLiteral = false, array|bool $op2IsLiteral = false, bool $op1Wrapped = true, bool $op2Wrapped = true): array|bool|string
     {
         //    If we're dealing with matrix operations, we want a matrix result
         if ((is_array($operand1)) || (is_array($operand2))) {
-            return $this->executeArrayComparison($operand1, $operand2, $operation, $stack, $recursingArrays);
+            return $this->executeArrayComparison($operand1, $operand2, $operation, $stack, $recursingArrays, $op1IsLiteral, $op2IsLiteral, $op1Wrapped, $op2Wrapped);
         }
 
-        $result = BinaryComparison::compare($operand1, $operand2, $operation);
+        $result = BinaryComparison::compare(
+            $operand1,
+            $operand2,
+            $operation,
+            self::isFirstElementTrueTextMask($op1IsLiteral),
+            self::isFirstElementTrueTextMask($op2IsLiteral),
+            $op1Wrapped,
+            $op2Wrapped
+        );
 
         //    Log the result details
         $this->debugLog->writeDebugLog('Evaluation Result is %s', $this->showTypeDetails($result));
@@ -2590,7 +2801,7 @@ class Calculation extends CalculationLocale
         return $result;
     }
 
-    private function executeNumericBinaryOperation(mixed $operand1, mixed $operand2, string $operation, Stack &$stack): mixed
+    private function executeNumericBinaryOperation(mixed $operand1, mixed $operand2, string $operation, Stack &$stack, bool $isFinalOperation = false): mixed
     {
         //    Validate the two operands
         if (
@@ -2644,11 +2855,17 @@ class Calculation extends CalculationLocale
                     $operand2Val = $operand2[$row][$column];
                     switch ($operation) {
                         case '+':
-                            $operand1[$row][$column] = $operand1Val + $operand2Val;
+                            $sum = $operand1Val + $operand2Val;
+                            $operand1[$row][$column] = $isFinalOperation
+                                ? self::snapAddSubCancellationToZero($operand1Val, $operand2Val, $sum)
+                                : $sum;
 
                             break;
                         case '-':
-                            $operand1[$row][$column] = $operand1Val - $operand2Val;
+                            $diff = $operand1Val - $operand2Val;
+                            $operand1[$row][$column] = $isFinalOperation
+                                ? self::snapAddSubCancellationToZero($operand1Val, $operand2Val, $diff)
+                                : $diff;
 
                             break;
                         case '*':
@@ -2682,11 +2899,17 @@ class Calculation extends CalculationLocale
                 //    Addition
                 case '+':
                     $result = $operand1 + $operand2;
+                    if ($isFinalOperation) {
+                        $result = self::snapAddSubCancellationToZero($operand1, $operand2, $result);
+                    }
 
                     break;
                 //    Subtraction
                 case '-':
                     $result = $operand1 - $operand2;
+                    if ($isFinalOperation) {
+                        $result = self::snapAddSubCancellationToZero($operand1, $operand2, $result);
+                    }
 
                     break;
                 //    Multiplication
@@ -2721,6 +2944,38 @@ class Calculation extends CalculationLocale
         $this->debugLog->writeDebugLog('Evaluation Result is %s', $this->showTypeDetails($result));
         //    And push the result onto the stack
         $stack->push('Value', $result);
+
+        return $result;
+    }
+
+    /**
+     * Match Excel's final-operation addition/subtraction cancellation-to-zero heuristic
+     * (e.g. =1.333+1.225-1.333-1.225 -> 0) without altering intermediate arithmetic
+     * (e.g. =1/(2.0^50+1-2.0^50)) or collapsing genuine small non-zero values such as 1E-14.
+     */
+    private static function snapAddSubCancellationToZero(mixed $operand1, mixed $operand2, float|int $result): float|int
+    {
+        if (
+            $result == 0.0
+            || !is_finite((float) $result)
+            || !(is_numeric($operand1) || is_bool($operand1))
+            || !(is_numeric($operand2) || is_bool($operand2))
+        ) {
+            return $result;
+        }
+        $op1 = (float) $operand1;
+        $op2 = (float) $operand2;
+        if (!is_finite($op1) || !is_finite($op2)) {
+            return $result;
+        }
+        $minScale = min(abs($op1), abs($op2));
+        if (
+            $minScale > 0.0
+            && abs((float) $result) < 4.0 * PHP_FLOAT_EPSILON * $minScale
+            && BinaryComparison::compare(abs($op1), abs($op2), '=') === true
+        ) {
+            return 0.0;
+        }
 
         return $result;
     }
@@ -2982,11 +3237,17 @@ class Calculation extends CalculationLocale
         $args = array_values($args);
         if ($functionName === 'CHOOSE') {
             $index = $args[0] ?? null;
-            if (is_numeric($index) && (int) $index >= 1) {
+            if (is_array($index) && self::countUpToTwoElements($index) === 1) {
+                $index = Functions::flattenSingleValue($index);
+            }
+            if (is_numeric($index) && is_finite((float) $index) && (float) $index >= 1.0 && (float) $index < (float) PHP_INT_MAX) {
                 return $argReferences[(int) $index] ?? null;
             }
         } elseif ($functionName === 'IF') {
             $condition = $args[0] ?? null;
+            if (is_array($condition) && self::countUpToTwoElements($condition) === 1) {
+                $condition = Functions::flattenSingleValue($condition);
+            }
             if (is_bool($condition) || is_int($condition) || is_float($condition)) {
                 return $argReferences[$condition ? 1 : 2] ?? null;
             }
@@ -3005,6 +3266,35 @@ class Calculation extends CalculationLocale
         }
         $row = $args[1] ?? 0;
         $column = $args[2] ?? null;
+        if (is_array($row) && self::countUpToTwoElements($row) === 1) {
+            $row = Functions::flattenSingleValue($row);
+        }
+        if (is_array($column) && self::countUpToTwoElements($column) === 1) {
+            $column = Functions::flattenSingleValue($column);
+        }
+        if ($row === null) {
+            $row = 0;
+        }
+        if (is_bool($row)) {
+            $row = (int) $row;
+        } elseif (is_float($row) || (is_string($row) && is_numeric($row))) {
+            $floatRow = floor((float) $row);
+            if (!is_finite($floatRow) || $floatRow < 0.0 || $floatRow >= (float) PHP_INT_MAX) {
+                return null;
+            }
+            $row = (int) $floatRow;
+        }
+        if ($column !== null) {
+            if (is_bool($column)) {
+                $column = (int) $column;
+            } elseif (is_float($column) || (is_string($column) && is_numeric($column))) {
+                $floatCol = floor((float) $column);
+                if (!is_finite($floatCol) || $floatCol < 0.0 || $floatCol >= (float) PHP_INT_MAX) {
+                    return null;
+                }
+                $column = (int) $floatCol;
+            }
+        }
         if (!is_int($row) || ($column !== null && !is_int($column)) || $row < 0 || $column < 0) {
             return null;
         }
@@ -3125,18 +3415,26 @@ class Calculation extends CalculationLocale
 
         $y = $namedRange->getWorksheet()?->getTitle();
         $x = $namedRange->getLocalOnly();
-        if ($x && $y !== null) {
-            $stack->push('Defined Name', $result, "'$y'!" . $namedRange->getName());
-        } else {
-            $stack->push('Defined Name', $result, $namedRange->getName());
+        $definedRef = ($x && $y !== null) ? "'$y'!" . $namedRange->getName() : $namedRange->getName();
+        $definedStackItem = $stack->getStackItem('Defined Name', $result, $definedRef);
+        $definedTargetSheet = $recursiveCalculator->lastFormulaResultTargetSheet ?? $namedRange->getWorksheet();
+        if ($definedTargetSheet !== null) {
+            $definedStackItem['targetSheet'] = $definedTargetSheet;
         }
+        if ($recursiveCalculator->lastFormulaResultTextMask !== false) {
+            $definedStackItem['textMask'] = $recursiveCalculator->lastFormulaResultTextMask;
+        }
+        $stack->pushStackItem($definedStackItem);
 
         return $result;
     }
 
     public function setSuppressFormulaErrors(bool $suppressFormulaErrors): self
     {
-        $this->suppressFormulaErrors = $suppressFormulaErrors;
+        if ($this->suppressFormulaErrors !== $suppressFormulaErrors) {
+            $this->suppressFormulaErrors = $suppressFormulaErrors;
+            $this->clearCalculationCache();
+        }
 
         return $this;
     }
@@ -3155,6 +3453,1176 @@ class Calculation extends CalculationLocale
         }
 
         return $operand1;
+    }
+
+    /** @internal */
+    public function wasLastFormulaResultTextCell(): bool
+    {
+        return $this->lastFormulaResultIsTextCell;
+    }
+
+    /** @internal */
+    public function wasLastFormulaResultUnwrappedCell(): bool
+    {
+        return $this->lastFormulaResultIsUnwrappedCell;
+    }
+
+    /** @internal */
+    public function clearCellResultIsText(string $worksheetTitle, string $coordinate): void
+    {
+        $this->lastFormulaResultIsTextCell = false;
+        $this->lastFormulaResultTextMask = false;
+        unset($this->cellResultIsTextCache[$worksheetTitle][strtoupper($coordinate)]);
+    }
+
+    /**
+     * @internal
+     *
+     * @return array<int|string, mixed>|bool
+     */
+    public function getCellAnchorTextMask(string $worksheetTitle, string $coordinate, mixed $result = null): array|bool
+    {
+        $mask = $this->cellAnchorTextMaskCache[$worksheetTitle][strtoupper($coordinate)] ?? false;
+
+        return $result !== null ? self::alignMaskToResultShape($mask, $result) : $mask;
+    }
+
+    private static function isCoordinateTextCell(?Worksheet $sheet, ?string $cellRef): bool
+    {
+        if ($sheet === null || $cellRef === null || $cellRef === '') {
+            return false;
+        }
+        $rangeParts = explode(':', $cellRef);
+        $firstPart = $rangeParts[0];
+        if (str_contains($firstPart, '!')) {
+            [, $firstPart] = Worksheet::extractSheetTitle($firstPart, true, true);
+            $firstPart = is_string($firstPart) ? $firstPart : '';
+        }
+        $coord = strtoupper(str_replace('$', '', $firstPart));
+        if (isset($rangeParts[1])) {
+            $secondPart = $rangeParts[1];
+            if (str_contains($secondPart, '!')) {
+                [, $secondPart] = Worksheet::extractSheetTitle($secondPart, true, true);
+                $secondPart = is_string($secondPart) ? $secondPart : '';
+            }
+            if (strtoupper(str_replace('$', '', $secondPart)) !== $coord) {
+                return false;
+            }
+        }
+        if ($coord === '' || preg_match('/^[A-Z]{1,3}\d+$/i', $coord) !== 1 || !$sheet->cellExists($coord)) {
+            return false;
+        }
+
+        $cell = $sheet->getCell($coord);
+        $dataType = $cell->getDataType();
+        if (in_array($dataType, [DataType::TYPE_STRING, DataType::TYPE_STRING2, DataType::TYPE_INLINE], true)) {
+            return true;
+        }
+        if ($dataType === DataType::TYPE_FORMULA) {
+            $parent = $sheet->getParent();
+            if ($parent !== null) {
+                return self::isFirstElementTrueTextMask(self::getInstance($parent)->cellResultIsTextCache[$sheet->getTitle()][$coord] ?? false);
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param mixed[] $args
+     * @param array<int, ?string> $argReferences
+     * @param array<int, ?Worksheet> $argTargetSheets
+     */
+    private function resolveFunctionTargetSheet(
+        string $functionName,
+        array $args,
+        array $argReferences,
+        array $argTargetSheets,
+        ?Worksheet $pCellWorksheet
+    ): ?Worksheet {
+        if ($functionName === 'INDIRECT') {
+            $orderedArgs = array_values($args);
+            $addr = Functions::flattenSingleValue($orderedArgs[0] ?? null);
+            if (!is_string($addr) || $addr === '') {
+                return null;
+            }
+            if (str_contains($addr, '!')) {
+                [$sheetName, $namePart] = Worksheet::extractSheetTitle($addr, true, true);
+                if (is_string($sheetName) && $sheetName !== '' && $this->spreadsheet !== null) {
+                    $sheetObj = $this->spreadsheet->getSheetByName($sheetName);
+                    if ($sheetObj !== null && is_string($namePart) && $namePart !== '') {
+                        $definedName = DefinedName::resolveName($namePart, $sheetObj, $sheetName);
+                        if ($definedName !== null) {
+                            return $this->resolveDefinedNameTargetSheet($definedName);
+                        }
+                    }
+
+                    return $sheetObj;
+                }
+
+                return null;
+            }
+            if ($pCellWorksheet !== null) {
+                $definedName = DefinedName::resolveName($addr, $pCellWorksheet);
+                if ($definedName !== null) {
+                    return $this->resolveDefinedNameTargetSheet($definedName);
+                }
+            }
+
+            return $pCellWorksheet;
+        }
+
+        if ($functionName === 'OFFSET' || $functionName === 'INDEX') {
+            if (($argTargetSheets[0] ?? null) instanceof Worksheet) {
+                return $argTargetSheets[0];
+            }
+            $ref0 = $argReferences[0] ?? null;
+            if (!is_string($ref0) || $ref0 === '') {
+                return null;
+            }
+            if (str_contains($ref0, '!')) {
+                [$sheetName, $namePart] = Worksheet::extractSheetTitle($ref0, true, true);
+                if (is_string($sheetName) && $sheetName !== '' && $this->spreadsheet !== null) {
+                    $sheetObj = $this->spreadsheet->getSheetByName($sheetName);
+                    if ($sheetObj !== null && is_string($namePart) && $namePart !== '') {
+                        $definedName = DefinedName::resolveName($namePart, $sheetObj, $sheetName);
+                        if ($definedName !== null) {
+                            return $this->resolveDefinedNameTargetSheet($definedName);
+                        }
+                    }
+
+                    return $sheetObj;
+                }
+
+                return null;
+            }
+            if ($pCellWorksheet !== null) {
+                $definedName = DefinedName::resolveName($ref0, $pCellWorksheet);
+                if ($definedName !== null) {
+                    return $this->resolveDefinedNameTargetSheet($definedName);
+                }
+            }
+
+            return $pCellWorksheet;
+        }
+
+        $orderedArgs = array_values($args);
+        if ($functionName === 'IF' && count($orderedArgs) >= 2) {
+            $cond = Functions::flattenSingleValue($orderedArgs[0]);
+            if (is_string($cond) && Information\ErrorValue::isError($cond, true)) {
+                return null;
+            }
+            $branchIdx = ($cond === null || (bool) $cond) ? 1 : 2;
+
+            return $argTargetSheets[$branchIdx] ?? null;
+        }
+        if ($functionName === 'CHOOSE' && count($orderedArgs) >= 2) {
+            $index = Functions::flattenSingleValue($orderedArgs[0]);
+            if (is_numeric($index) && is_finite((float) $index) && (float) $index >= 1.0 && (float) $index < (float) PHP_INT_MAX) {
+                return $argTargetSheets[(int) $index] ?? null;
+            }
+        }
+        if (in_array($functionName, ['IFERROR', 'IFNA'], true) && count($orderedArgs) >= 2) {
+            $primary = Functions::flattenSingleValue($orderedArgs[0]);
+            $isPrimaryError = $functionName === 'IFERROR'
+                ? Information\ErrorValue::isError($primary)
+                : ($primary === ExcelError::NA());
+
+            return $argTargetSheets[$isPrimaryError ? 1 : 0] ?? null;
+        }
+
+        return null;
+    }
+
+    private function resolveDefinedNameTargetSheet(DefinedName $definedName): ?Worksheet
+    {
+        $defVal = ltrim($definedName->getValue(), '=');
+        if (str_contains($defVal, '!')) {
+            [$defSheetName] = Worksheet::extractSheetTitle($defVal, true, true);
+            if (is_string($defSheetName) && $defSheetName !== '' && $this->spreadsheet !== null) {
+                $sheetFromValue = $this->spreadsheet->getSheetByName($defSheetName);
+                if ($sheetFromValue !== null) {
+                    return $sheetFromValue;
+                }
+            }
+        }
+
+        return $definedName->getWorksheet();
+    }
+
+    private static function isQuotedLiteralToken(mixed $value): bool
+    {
+        return is_string($value)
+            && strlen($value) >= 2
+            && $value[0] === self::FORMULA_STRING_QUOTE
+            && str_ends_with($value, self::FORMULA_STRING_QUOTE)
+            && substr($value, 1, -1) !== Functions::NOT_YET_IMPLEMENTED;
+    }
+
+    /**
+     * @param ?mixed[] $item
+     *
+     * @return array<int|string, mixed>|bool
+     */
+    private static function extractTextMaskFromStackItem(?array $item): array|bool
+    {
+        if (!is_array($item)) {
+            return false;
+        }
+        if (isset($item['textMask']) && (is_bool($item['textMask']) || is_array($item['textMask']))) {
+            return $item['textMask'];
+        }
+
+        return self::isQuotedLiteralToken($item['value'] ?? null);
+    }
+
+    /** @param array<int|string, mixed>|bool $mask */
+    private static function isFirstElementTrueTextMask(array|bool $mask): bool
+    {
+        $cur = $mask;
+        while (is_array($cur)) {
+            $firstKey = array_key_first($cur);
+            if ($firstKey === null) {
+                return false;
+            }
+            $cur = $cur[$firstKey];
+        }
+
+        return $cur === true;
+    }
+
+    /**
+     * Expand a boolean text mask to match the exact nested array shape of a value.
+     *
+     * @param mixed[] $shape
+     *
+     * @return array<int|string, mixed>
+     */
+    private static function expandBoolMaskToShape(bool $flag, array $shape): array
+    {
+        $out = [];
+        foreach ($shape as $k => $v) {
+            $out[$k] = is_array($v) ? self::expandBoolMaskToShape($flag, $v) : $flag;
+        }
+
+        return $out;
+    }
+
+    /**
+     * Recursively check whether a structured text mask contains at least one true leaf.
+     *
+     * @param array<int|string, mixed>|bool $mask
+     */
+    private static function maskContainsTrue(array|bool $mask): bool
+    {
+        if (!is_array($mask)) {
+            return $mask === true;
+        }
+        foreach ($mask as $child) {
+            if (is_array($child)) {
+                if (self::maskContainsTrue($child)) {
+                    return true;
+                }
+            } elseif ($child === true) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Depth-first count of leaf elements in a possibly nested array, stopping at 2 (O(1)).
+     *
+     * @param mixed[] $value
+     */
+    private static function countUpToTwoElements(array $value, int &$count = 0): int
+    {
+        foreach ($value as $item) {
+            if (is_array($item)) {
+                self::countUpToTwoElements($item, $count);
+                if ($count >= 2) {
+                    return 2;
+                }
+            } else {
+                ++$count;
+                if ($count >= 2) {
+                    return 2;
+                }
+            }
+        }
+
+        return $count;
+    }
+
+    /**
+     * Linear-time O(N) leaf boolean collector for structured text masks.
+     *
+     * @param array<int|string, mixed> $mask
+     *
+     * @return list<bool>
+     */
+    private static function collectFlatMask(array $mask): array
+    {
+        $out = [];
+        $walk = static function (mixed $node) use (&$walk, &$out): void {
+            if (is_array($node)) {
+                foreach ($node as $child) {
+                    $walk($child);
+                }
+            } else {
+                $out[] = ($node === true);
+            }
+        };
+        $walk($mask);
+
+        return $out;
+    }
+
+    /**
+     * @return array<int, array<int, mixed>>
+     */
+    private static function normalizeValueGrid(mixed $value, int $rows, int $columns): array
+    {
+        if (!is_array($value)) {
+            return array_fill(0, $rows, array_fill(0, $columns, $value));
+        }
+        $hasArrayRow = false;
+        foreach ($value as $elem) {
+            if (is_array($elem)) {
+                $hasArrayRow = true;
+
+                break;
+            }
+        }
+        $srcRows = [];
+        if ($hasArrayRow) {
+            foreach ($value as $r) {
+                $srcRows[] = is_array($r) ? array_values($r) : [$r];
+            }
+        } else {
+            foreach ($value as $v) {
+                $srcRows[] = [$v];
+            }
+        }
+        $srcRowCount = count($srcRows);
+        $grid = [];
+        for ($r = 0; $r < $rows; ++$r) {
+            $rowSrc = $srcRowCount === 1 ? $srcRows[0] : ($srcRows[$r] ?? []);
+            $srcColCount = count($rowSrc);
+            $gridRow = [];
+            for ($c = 0; $c < $columns; ++$c) {
+                $gridRow[$c] = $srcColCount === 1 ? $rowSrc[0] : ($rowSrc[$c] ?? null);
+            }
+            $grid[$r] = $gridRow;
+        }
+
+        return $grid;
+    }
+
+    /**
+     * @param mixed[] $result
+     *
+     * @return array{int, int}
+     */
+    private static function gridDimensions(array $result): array
+    {
+        if ($result === []) {
+            return [0, 0];
+        }
+        $first = reset($result);
+        if (is_array($first)) {
+            return [count($result), count($first)];
+        }
+
+        return [count($result), 1];
+    }
+
+    /**
+     * @param array<int|string, mixed>|bool $mask
+     *
+     * @return array<int|string, mixed>|bool
+     */
+    private static function indexMaskAt(array|bool $mask, int|string $key): array|bool
+    {
+        if (!is_array($mask)) {
+            return $mask;
+        }
+        $val = $mask[$key] ?? false;
+
+        return (is_bool($val) || is_array($val)) ? $val : false;
+    }
+
+    /**
+     * @param array<int|string, mixed>|bool $mask
+     *
+     * @return array<int, array<int, mixed>>
+     */
+    private static function normalizeMaskGrid(array|bool $mask, int $rows, int $columns): array
+    {
+        if (!is_array($mask)) {
+            return array_fill(0, $rows, array_fill(0, $columns, $mask));
+        }
+        $hasArrayRow = false;
+        foreach ($mask as $elem) {
+            if (is_array($elem)) {
+                $hasArrayRow = true;
+
+                break;
+            }
+        }
+        $srcRows = [];
+        if ($hasArrayRow) {
+            foreach ($mask as $r) {
+                if (is_array($r)) {
+                    $srcRows[] = array_values($r);
+                } else {
+                    $srcRows[] = [$r === true];
+                }
+            }
+        } else {
+            foreach ($mask as $v) {
+                $srcRows[] = [$v === true];
+            }
+        }
+        $srcRowCount = count($srcRows);
+        $grid = [];
+        for ($r = 0; $r < $rows; ++$r) {
+            $rowSrc = $srcRowCount === 1 ? $srcRows[0] : ($srcRows[$r] ?? []);
+            $srcColCount = count($rowSrc);
+            $gridRow = [];
+            for ($c = 0; $c < $columns; ++$c) {
+                $gridRow[$c] = $srcColCount === 1 ? ($rowSrc[0] ?? false) : ($rowSrc[$c] ?? false);
+            }
+            $grid[$r] = $gridRow;
+        }
+
+        return $grid;
+    }
+
+    /** @return array<int|string, mixed>|bool */
+    private static function buildRangeTextMask(mixed $rangeValues, ?Worksheet $sheet): array|bool
+    {
+        if (!is_array($rangeValues) || $sheet === null) {
+            return false;
+        }
+        $mask = [];
+        $hasText = false;
+        foreach ($rangeValues as $rKey => $row) {
+            if (!is_int($rKey) || $rKey < 1 || !is_array($row)) {
+                return false;
+            }
+            $rowMask = [];
+            foreach ($row as $cKey => $ignored) {
+                $isText = is_string($cKey) && self::isCoordinateTextCell($sheet, $cKey . $rKey);
+                $rowMask[$cKey] = $isText;
+                if ($isText) {
+                    $hasText = true;
+                }
+            }
+            $mask[$rKey] = $rowMask;
+        }
+
+        return $hasText ? $mask : false;
+    }
+
+    /**
+     * @param mixed[] $args
+     * @param array<int, array<int|string, mixed>|bool> $argTextMasks
+     * @param array<int, ?string> $argReferences
+     * @param array<int, ?Worksheet> $argTargetSheets
+     *
+     * @return array<int|string, mixed>|bool
+     */
+    private function resolveFunctionTextMask(
+        string $functionName,
+        array $args,
+        array $argTextMasks,
+        mixed $result,
+        ?Worksheet $targetSheet,
+        array $argReferences = [],
+        array $argTargetSheets = []
+    ): array|bool {
+        if ($functionName === 'ANCHORARRAY') {
+            if (!is_array($result)) {
+                return false;
+            }
+            $anchorRef = $argReferences[0] ?? null;
+            $anchorSheet = $argTargetSheets[0] ?? $targetSheet;
+            if (!is_string($anchorRef) || $anchorSheet === null) {
+                return false;
+            }
+            $coord = $anchorRef;
+            if (str_contains($coord, '!')) {
+                [$sheetName, $cellPart] = Worksheet::extractSheetTitle($coord, true, true);
+                if (is_string($sheetName) && $sheetName !== '') {
+                    $resolvedSheet = $anchorSheet->getParent()?->getSheetByName($sheetName);
+                    if ($resolvedSheet === null) {
+                        return false;
+                    }
+                    $anchorSheet = $resolvedSheet;
+                }
+                $coord = is_string($cellPart) ? $cellPart : '';
+            }
+            $coord = strtoupper(str_replace('$', '', $coord));
+            if ($coord === '' || preg_match('/^[A-Z]{1,3}\d+$/', $coord) !== 1 || !$anchorSheet->cellExists($coord)) {
+                return false;
+            }
+            $anchorCell = $anchorSheet->getCell($coord);
+            if ($anchorCell->getDataType() === DataType::TYPE_FORMULA) {
+                $cachedMask = $this->cellAnchorTextMaskCache[$anchorSheet->getTitle()][$coord] ?? false;
+
+                return self::alignMaskToResultShape($cachedMask, $result);
+            }
+
+            return false;
+        }
+        if ($functionName === 'MKMATRIX' && is_array($result)) {
+            $hasText = false;
+            $n = count($result);
+            for ($i = 0; $i < $n; ++$i) {
+                $elemMask = $argTextMasks[$i] ?? false;
+                if ($elemMask === true || is_array($elemMask)) {
+                    $hasText = true;
+
+                    break;
+                }
+            }
+            if (!$hasText) {
+                return false;
+            }
+            $mask = [];
+            $i = 0;
+            foreach ($result as $key => $elemVal) {
+                $elemMask = $argTextMasks[$i] ?? false;
+                if (is_bool($elemMask) && is_array($elemVal)) {
+                    $elemMask = self::expandBoolMaskToShape($elemMask, $elemVal);
+                }
+                $mask[$key] = $elemMask;
+                ++$i;
+            }
+
+            return $mask;
+        }
+
+        if ($functionName === 'INDIRECT' || $functionName === 'OFFSET') {
+            if ($targetSheet === null) {
+                return false;
+            }
+            if (is_array($result)) {
+                return self::buildRangeTextMask($result, $targetSheet);
+            }
+
+            return false;
+        }
+
+        if ($functionName === 'INDEX') {
+            $orderedArgs = array_values($args);
+            $matrixArg = $orderedArgs[0] ?? null;
+            $matrixMask = $argTextMasks[0] ?? false;
+            $precomputedSrcMask = is_array($matrixArg)
+                ? (is_array($matrixMask) ? $matrixMask : ($matrixMask === true ? true : self::buildRangeTextMask($matrixArg, $targetSheet)))
+                : $matrixMask;
+            if ($precomputedSrcMask === false) {
+                return false;
+            }
+            $rawRowArg = array_key_exists(1, $orderedArgs) ? $orderedArgs[1] : 0;
+            $rawColArg = array_key_exists(2, $orderedArgs) ? $orderedArgs[2] : null;
+            if (is_array($rawRowArg) && self::countUpToTwoElements($rawRowArg) === 1) {
+                $rawRowArg = Functions::flattenSingleValue($rawRowArg);
+            }
+            if (is_array($rawColArg) && self::countUpToTwoElements($rawColArg) === 1) {
+                $rawColArg = Functions::flattenSingleValue($rawColArg);
+            }
+            if (is_array($rawRowArg) || is_array($rawColArg)) {
+                if (!is_array($result)) {
+                    return false;
+                }
+                [$rows, $cols] = self::gridDimensions($result);
+                $rowGrid = self::normalizeValueGrid($rawRowArg, $rows, $cols);
+                $colGrid = self::normalizeValueGrid($rawColArg, $rows, $cols);
+                $precomputedRowKeys = is_array($matrixArg) ? array_keys($matrixArg) : null;
+                $precomputedColKeys = (is_array($matrixArg) && $precomputedRowKeys !== null && $precomputedRowKeys !== [] && is_array($matrixArg[$precomputedRowKeys[0]]))
+                    ? array_keys($matrixArg[$precomputedRowKeys[0]])
+                    : null;
+                $maskGrid = [];
+                $hasText = false;
+                $rIdx = 0;
+                foreach ($result as $rKey => $rowVal) {
+                    if (is_array($rowVal)) {
+                        $rowMask = [];
+                        $cIdx = 0;
+                        foreach ($rowVal as $cKey => $ignored) {
+                            $elemMask = self::resolveScalarIndexTextMask(
+                                $matrixArg,
+                                $precomputedSrcMask,
+                                $rowGrid[$rIdx][$cIdx] ?? null,
+                                $colGrid[$rIdx][$cIdx] ?? null,
+                                $precomputedRowKeys,
+                                $precomputedColKeys
+                            );
+                            $rowMask[$cKey] = $elemMask;
+                            if ($elemMask === true || is_array($elemMask)) {
+                                $hasText = true;
+                            }
+                            ++$cIdx;
+                        }
+                        $maskGrid[$rKey] = $rowMask;
+                    } else {
+                        $elemMask = self::resolveScalarIndexTextMask(
+                            $matrixArg,
+                            $precomputedSrcMask,
+                            $rowGrid[$rIdx][0] ?? null,
+                            $colGrid[$rIdx][0] ?? null,
+                            $precomputedRowKeys,
+                            $precomputedColKeys
+                        );
+                        $maskGrid[$rKey] = $elemMask;
+                        if ($elemMask === true || is_array($elemMask)) {
+                            $hasText = true;
+                        }
+                    }
+                    ++$rIdx;
+                }
+
+                return $hasText ? $maskGrid : false;
+            }
+
+            return self::alignMaskToResultShape(
+                self::resolveScalarIndexTextMask($matrixArg, $precomputedSrcMask, $rawRowArg, $rawColArg),
+                $result
+            );
+        }
+
+        $orderedArgs = array_values($args);
+        if ($functionName === 'IF' && count($orderedArgs) >= 2) {
+            return self::resolveIfTextMask($orderedArgs[0], $argTextMasks[1] ?? false, $argTextMasks[2] ?? false, $result);
+        }
+        if ($functionName === 'CHOOSE' && count($orderedArgs) >= 2) {
+            return self::resolveChooseTextMask($orderedArgs[0], $argTextMasks, $result);
+        }
+        if (in_array($functionName, ['IFERROR', 'IFNA'], true) && count($orderedArgs) >= 2) {
+            return self::resolveIfErrorOrNaTextMask($functionName, $orderedArgs[0], $argTextMasks[0] ?? false, $argTextMasks[1] ?? false, $result);
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<int|string, mixed>|bool $trueMask
+     * @param array<int|string, mixed>|bool $falseMask
+     *
+     * @return array<int|string, mixed>|bool
+     */
+    private static function resolveIfTextMask(mixed $condArg, array|bool $trueMask, array|bool $falseMask, mixed $result): array|bool
+    {
+        if (is_array($condArg) && self::countUpToTwoElements($condArg) === 1) {
+            $condArg = Functions::flattenSingleValue($condArg);
+        }
+        if (!is_array($condArg)) {
+            if (is_string($condArg) && Information\ErrorValue::isError($condArg, true)) {
+                return false;
+            }
+            $chosen = ($condArg === null || (bool) $condArg) ? $trueMask : $falseMask;
+
+            return is_array($result)
+                ? self::alignMaskToResultShape($chosen, $result)
+                : (is_array($chosen) ? (Functions::flattenSingleValue($chosen) === true) : $chosen);
+        }
+        if (!is_array($result)) {
+            return false;
+        }
+        $condIs1D = $condArg !== [] && !is_array(reset($condArg));
+        if ($condIs1D) {
+            $condVals = array_values($condArg);
+            $trueVals = is_array($trueMask) ? array_values($trueMask) : [];
+            $falseVals = is_array($falseMask) ? array_values($falseMask) : [];
+            $trueScalar = is_bool($trueMask) ? $trueMask : false;
+            $falseScalar = is_bool($falseMask) ? $falseMask : false;
+            $maskGrid = [];
+            $hasText = false;
+            $rIdx = 0;
+            foreach ($result as $rKey => $elemVal) {
+                $cVal = $condVals[$rIdx] ?? null;
+                $rawT = array_key_exists($rIdx, $trueVals) ? $trueVals[$rIdx] : $trueScalar;
+                $tMask = (is_bool($rawT) || is_array($rawT)) ? $rawT : false;
+                $rawF = array_key_exists($rIdx, $falseVals) ? $falseVals[$rIdx] : $falseScalar;
+                $fMask = (is_bool($rawF) || is_array($rawF)) ? $rawF : false;
+                if (is_array($cVal)) {
+                    $elemMask = self::resolveIfTextMask($cVal, $tMask, $fMask, $elemVal);
+                } else {
+                    $elemMask = (is_string($cVal) && Information\ErrorValue::isError($cVal, true))
+                        ? false
+                        : self::alignMaskToResultShape(($cVal === null || (bool) $cVal) ? $tMask : $fMask, $elemVal);
+                }
+                $maskGrid[$rKey] = $elemMask;
+                if (self::maskContainsTrue($elemMask)) {
+                    $hasText = true;
+                }
+                ++$rIdx;
+            }
+
+            return $hasText ? $maskGrid : false;
+        }
+        [$rows, $cols] = self::gridDimensions($result);
+        $condGrid = self::normalizeValueGrid($condArg, $rows, $cols);
+        $trueGrid = self::normalizeMaskGrid($trueMask, $rows, $cols);
+        $falseGrid = self::normalizeMaskGrid($falseMask, $rows, $cols);
+        $maskGrid = [];
+        $hasText = false;
+        $rIdx = 0;
+        foreach ($result as $rKey => $rowVal) {
+            if (is_array($rowVal)) {
+                $rowMask = [];
+                $cIdx = 0;
+                foreach ($rowVal as $cKey => $cellResult) {
+                    $cVal = $condGrid[$rIdx][$cIdx] ?? null;
+                    $rawT = $trueGrid[$rIdx][$cIdx] ?? false;
+                    $tMask = (is_bool($rawT) || is_array($rawT)) ? $rawT : false;
+                    $rawF = $falseGrid[$rIdx][$cIdx] ?? false;
+                    $fMask = (is_bool($rawF) || is_array($rawF)) ? $rawF : false;
+                    if (is_array($cVal)) {
+                        $elemMask = self::resolveIfTextMask($cVal, $tMask, $fMask, $cellResult);
+                    } else {
+                        $elemMask = (is_string($cVal) && Information\ErrorValue::isError($cVal, true))
+                            ? false
+                            : self::alignMaskToResultShape(($cVal === null || (bool) $cVal) ? $tMask : $fMask, $cellResult);
+                    }
+                    $rowMask[$cKey] = $elemMask;
+                    if (self::maskContainsTrue($elemMask)) {
+                        $hasText = true;
+                    }
+                    ++$cIdx;
+                }
+                $maskGrid[$rKey] = $rowMask;
+            } else {
+                $cVal = $condGrid[$rIdx][0] ?? null;
+                $rawT = $trueGrid[$rIdx][0] ?? false;
+                $tMask = (is_bool($rawT) || is_array($rawT)) ? $rawT : false;
+                $rawF = $falseGrid[$rIdx][0] ?? false;
+                $fMask = (is_bool($rawF) || is_array($rawF)) ? $rawF : false;
+                if (is_array($cVal)) {
+                    $elemMask = self::resolveIfTextMask($cVal, $tMask, $fMask, $rowVal);
+                } else {
+                    $elemMask = (is_string($cVal) && Information\ErrorValue::isError($cVal, true))
+                        ? false
+                        : self::alignMaskToResultShape(($cVal === null || (bool) $cVal) ? $tMask : $fMask, $rowVal);
+                }
+                $maskGrid[$rKey] = $elemMask;
+                if (self::maskContainsTrue($elemMask)) {
+                    $hasText = true;
+                }
+            }
+            ++$rIdx;
+        }
+
+        return $hasText ? $maskGrid : false;
+    }
+
+    /**
+     * @param array<int, array<int|string, mixed>|bool> $argTextMasks
+     *
+     * @return array<int|string, mixed>|bool
+     */
+    private static function resolveChooseTextMask(mixed $indexArg, array $argTextMasks, mixed $result): array|bool
+    {
+        if (is_array($indexArg) && self::countUpToTwoElements($indexArg) === 1) {
+            $indexArg = Functions::flattenSingleValue($indexArg);
+        }
+        if (!is_array($indexArg)) {
+            if (is_numeric($indexArg) && is_finite((float) $indexArg) && (float) $indexArg >= 1.0 && (float) $indexArg < (float) PHP_INT_MAX) {
+                $chosen = $argTextMasks[(int) $indexArg] ?? false;
+
+                return is_array($result)
+                    ? self::alignMaskToResultShape($chosen, $result)
+                    : (is_array($chosen) ? (Functions::flattenSingleValue($chosen) === true) : $chosen);
+            }
+
+            return false;
+        }
+        if (!is_array($result)) {
+            return false;
+        }
+        $indexIs1D = $indexArg !== [] && !is_array(reset($indexArg));
+        if ($indexIs1D) {
+            $indexVals = array_values($indexArg);
+            $maskGrid = [];
+            $hasText = false;
+            $rIdx = 0;
+            foreach ($result as $rKey => $elemVal) {
+                $iVal = $indexVals[$rIdx] ?? null;
+                if (is_array($iVal)) {
+                    $elemMask = self::resolveChooseTextMask($iVal, $argTextMasks, $elemVal);
+                } elseif (is_numeric($iVal) && is_finite((float) $iVal) && (float) $iVal >= 1.0 && (float) $iVal < (float) PHP_INT_MAX) {
+                    $elemMask = self::alignMaskToResultShape($argTextMasks[(int) $iVal] ?? false, $elemVal);
+                } else {
+                    $elemMask = false;
+                }
+                $maskGrid[$rKey] = $elemMask;
+                if (self::maskContainsTrue($elemMask)) {
+                    $hasText = true;
+                }
+                ++$rIdx;
+            }
+
+            return $hasText ? $maskGrid : false;
+        }
+        [$rows, $cols] = self::gridDimensions($result);
+        $indexGrid = self::normalizeValueGrid($indexArg, $rows, $cols);
+        $maskGrid = [];
+        $hasText = false;
+        $rIdx = 0;
+        foreach ($result as $rKey => $rowVal) {
+            if (is_array($rowVal)) {
+                $rowMask = [];
+                $cIdx = 0;
+                foreach ($rowVal as $cKey => $cellResult) {
+                    $iVal = $indexGrid[$rIdx][$cIdx] ?? null;
+                    if (is_array($iVal)) {
+                        $elemMask = self::resolveChooseTextMask($iVal, $argTextMasks, $cellResult);
+                    } elseif (is_numeric($iVal) && is_finite((float) $iVal) && (float) $iVal >= 1.0 && (float) $iVal < (float) PHP_INT_MAX) {
+                        $elemMask = self::alignMaskToResultShape($argTextMasks[(int) $iVal] ?? false, $cellResult);
+                    } else {
+                        $elemMask = false;
+                    }
+                    $rowMask[$cKey] = $elemMask;
+                    if (self::maskContainsTrue($elemMask)) {
+                        $hasText = true;
+                    }
+                    ++$cIdx;
+                }
+                $maskGrid[$rKey] = $rowMask;
+            } else {
+                $iVal = $indexGrid[$rIdx][0] ?? null;
+                if (is_array($iVal)) {
+                    $elemMask = self::resolveChooseTextMask($iVal, $argTextMasks, $rowVal);
+                } elseif (is_numeric($iVal) && is_finite((float) $iVal) && (float) $iVal >= 1.0 && (float) $iVal < (float) PHP_INT_MAX) {
+                    $elemMask = self::alignMaskToResultShape($argTextMasks[(int) $iVal] ?? false, $rowVal);
+                } else {
+                    $elemMask = false;
+                }
+                $maskGrid[$rKey] = $elemMask;
+                if (self::maskContainsTrue($elemMask)) {
+                    $hasText = true;
+                }
+            }
+            ++$rIdx;
+        }
+
+        return $hasText ? $maskGrid : false;
+    }
+
+    /**
+     * @param array<int|string, mixed>|bool $primaryMask
+     * @param array<int|string, mixed>|bool $fallbackMask
+     *
+     * @return array<int|string, mixed>|bool
+     */
+    private static function resolveIfErrorOrNaTextMask(
+        string $functionName,
+        mixed $primaryArg,
+        array|bool $primaryMask,
+        array|bool $fallbackMask,
+        mixed $result
+    ): array|bool {
+        if (is_array($primaryArg) && self::countUpToTwoElements($primaryArg) === 1) {
+            $primaryArg = Functions::flattenSingleValue($primaryArg);
+        }
+        if (!is_array($primaryArg)) {
+            $isPrimaryError = $functionName === 'IFERROR'
+                ? Information\ErrorValue::isError($primaryArg)
+                : ($primaryArg === ExcelError::NA());
+            $chosen = $isPrimaryError ? $fallbackMask : $primaryMask;
+
+            return is_array($result)
+                ? self::alignMaskToResultShape($chosen, $result)
+                : (is_array($chosen) ? (Functions::flattenSingleValue($chosen) === true) : $chosen);
+        }
+        if (!is_array($result)) {
+            $p0 = Functions::flattenSingleValue($primaryArg);
+            $isPrimaryError = $functionName === 'IFERROR'
+                ? Information\ErrorValue::isError($p0)
+                : ($p0 === ExcelError::NA());
+            $chosen = $isPrimaryError ? $fallbackMask : $primaryMask;
+
+            return is_array($chosen) ? (Functions::flattenSingleValue($chosen) === true) : $chosen;
+        }
+        $primaryIs1D = $primaryArg !== [] && !is_array(reset($primaryArg));
+        if ($primaryIs1D) {
+            $primaryVals = array_values($primaryArg);
+            $primaryMasks = is_array($primaryMask) ? array_values($primaryMask) : [];
+            $primaryMaskScalar = is_bool($primaryMask) ? $primaryMask : false;
+            $maskGrid = [];
+            $hasText = false;
+            $rIdx = 0;
+            foreach ($result as $rKey => $elemVal) {
+                $pVal = $primaryVals[$rIdx] ?? null;
+                $rawPrimaryMask = array_key_exists($rIdx, $primaryMasks) ? $primaryMasks[$rIdx] : $primaryMaskScalar;
+                $pCellMask = (is_bool($rawPrimaryMask) || is_array($rawPrimaryMask)) ? $rawPrimaryMask : false;
+                if (is_array($pVal)) {
+                    $elemMask = self::resolveIfErrorOrNaTextMask($functionName, $pVal, $pCellMask, $fallbackMask, $elemVal);
+                } else {
+                    $isErr = $functionName === 'IFERROR'
+                        ? Information\ErrorValue::isError($pVal)
+                        : ($pVal === ExcelError::NA());
+                    $elemMask = self::alignMaskToResultShape($isErr ? $fallbackMask : $pCellMask, $elemVal);
+                }
+                $maskGrid[$rKey] = $elemMask;
+                if (self::maskContainsTrue($elemMask)) {
+                    $hasText = true;
+                }
+                ++$rIdx;
+            }
+
+            return $hasText ? $maskGrid : false;
+        }
+        [$rows, $cols] = self::gridDimensions($result);
+        $primaryGrid = self::normalizeValueGrid($primaryArg, $rows, $cols);
+        $primaryMaskGrid = self::normalizeMaskGrid($primaryMask, $rows, $cols);
+        $maskGrid = [];
+        $hasText = false;
+        $rIdx = 0;
+        foreach ($result as $rKey => $rowVal) {
+            if (is_array($rowVal)) {
+                $rowMask = [];
+                $cIdx = 0;
+                foreach ($rowVal as $cKey => $cellResult) {
+                    $pVal = $primaryGrid[$rIdx][$cIdx] ?? null;
+                    $rawPrimaryMask = $primaryMaskGrid[$rIdx][$cIdx] ?? false;
+                    $pCellMask = (is_bool($rawPrimaryMask) || is_array($rawPrimaryMask)) ? $rawPrimaryMask : false;
+                    if (is_array($pVal)) {
+                        $elemMask = self::resolveIfErrorOrNaTextMask($functionName, $pVal, $pCellMask, $fallbackMask, $cellResult);
+                    } else {
+                        $isErr = $functionName === 'IFERROR'
+                            ? Information\ErrorValue::isError($pVal)
+                            : ($pVal === ExcelError::NA());
+                        $elemMask = self::alignMaskToResultShape($isErr ? $fallbackMask : $pCellMask, $cellResult);
+                    }
+                    $rowMask[$cKey] = $elemMask;
+                    if (self::maskContainsTrue($elemMask)) {
+                        $hasText = true;
+                    }
+                    ++$cIdx;
+                }
+                $maskGrid[$rKey] = $rowMask;
+            } else {
+                $pVal = $primaryGrid[$rIdx][0] ?? null;
+                $rawPrimaryMask = $primaryMaskGrid[$rIdx][0] ?? false;
+                $pCellMask = (is_bool($rawPrimaryMask) || is_array($rawPrimaryMask)) ? $rawPrimaryMask : false;
+                if (is_array($pVal)) {
+                    $elemMask = self::resolveIfErrorOrNaTextMask($functionName, $pVal, $pCellMask, $fallbackMask, $rowVal);
+                } else {
+                    $isErr = $functionName === 'IFERROR'
+                        ? Information\ErrorValue::isError($pVal)
+                        : ($pVal === ExcelError::NA());
+                    $elemMask = self::alignMaskToResultShape($isErr ? $fallbackMask : $pCellMask, $rowVal);
+                }
+                $maskGrid[$rKey] = $elemMask;
+                if (self::maskContainsTrue($elemMask)) {
+                    $hasText = true;
+                }
+            }
+            ++$rIdx;
+        }
+
+        return $hasText ? $maskGrid : false;
+    }
+
+    /**
+     * Align a structured boolean textMask to match the keys and nesting of $result when leaf counts match.
+     *
+     * @param array<int|string, mixed>|bool $mask
+     *
+     * @return array<int|string, mixed>|bool
+     */
+    private static function alignMaskToResultShape(array|bool $mask, mixed $result): array|bool
+    {
+        if (!is_array($result) || !is_array($mask)) {
+            return $mask;
+        }
+        $flatMask = self::collectFlatMask($mask);
+        $leafCount = 0;
+        $countLeaves = static function (mixed $node) use (&$countLeaves, &$leafCount): void {
+            if (is_array($node)) {
+                foreach ($node as $child) {
+                    $countLeaves($child);
+                }
+            } else {
+                ++$leafCount;
+            }
+        };
+        $countLeaves($result);
+        if ($leafCount !== count($flatMask)) {
+            return $mask;
+        }
+        $idx = 0;
+        $rebuild = static function (mixed $node) use (&$rebuild, &$idx, $flatMask): mixed {
+            if (is_array($node)) {
+                $out = [];
+                foreach ($node as $key => $child) {
+                    $out[$key] = $rebuild($child);
+                }
+
+                return $out;
+            }
+
+            return $flatMask[$idx++] ?? false;
+        };
+        $aligned = $rebuild($result);
+
+        return is_array($aligned) ? $aligned : $mask;
+    }
+
+    /**
+     * @param array<int|string, mixed>|bool $srcMask
+     * @param ?list<int|string> $rowKeys
+     * @param ?list<int|string> $colKeys
+     *
+     * @return array<int|string, mixed>|bool
+     */
+    private static function resolveScalarIndexTextMask(
+        mixed $matrixArg,
+        array|bool $srcMask,
+        mixed $rowArg,
+        mixed $colArg,
+        ?array $rowKeys = null,
+        ?array $colKeys = null
+    ): array|bool {
+        if ($srcMask === false) {
+            return false;
+        }
+        if (!is_array($matrixArg)) {
+            $rawRow = $rowArg ?? 0;
+            $rawCol = $colArg ?? 0;
+            if (($rawRow === 0 || $rawRow === 1) && ($rawCol === 0 || $rawCol === 1) && ($rawRow === 1 || $rawCol === 1)) {
+                return $srcMask;
+            }
+
+            return false;
+        }
+        if ($matrixArg === []) {
+            return false;
+        }
+        if (
+            $rowArg !== null
+            && (!is_numeric($rowArg) || !is_finite((float) $rowArg) || (float) $rowArg < 0.0 || (float) $rowArg >= (float) PHP_INT_MAX)
+        ) {
+            return false;
+        }
+        if (
+            $colArg !== null
+            && (!is_numeric($colArg) || !is_finite((float) $colArg) || (float) $colArg < 0.0 || (float) $colArg >= (float) PHP_INT_MAX)
+        ) {
+            return false;
+        }
+        $rowNum = ($rowArg === null) ? 0 : (int) $rowArg;
+        $colNum = ($colArg === null) ? 0 : (int) $colArg;
+
+        $rowKeys ??= array_keys($matrixArg);
+        if (count($rowKeys) === 1 && $rowNum > 1 && is_array($matrixArg[$rowKeys[0]])) {
+            $colKeys ??= array_keys($matrixArg[$rowKeys[0]]);
+            if ($rowNum > count($colKeys)) {
+                return false;
+            }
+            $cKey = $colKeys[$rowNum - 1];
+            $rawCellMask = is_array($srcMask)
+                ? (is_array($srcMask[$rowKeys[0]] ?? null) ? ($srcMask[$rowKeys[0]][$cKey] ?? false) : false)
+                : $srcMask;
+            $cellMask = (is_bool($rawCellMask) || is_array($rawCellMask)) ? $rawCellMask : false;
+            if ($colNum === 0) {
+                return ($cellMask === true || is_array($cellMask)) ? [$cKey => [$cellMask]] : false;
+            }
+            if ($colNum === 1) {
+                return $cellMask;
+            }
+
+            return false;
+        }
+
+        if ($rowNum > count($rowKeys) || !is_array($matrixArg[$rowKeys[0]])) {
+            return false;
+        }
+        $colKeys ??= array_keys($matrixArg[$rowKeys[0]]);
+        if ($colNum > count($colKeys)) {
+            return false;
+        }
+
+        if ($colNum === 0) {
+            if ($rowNum === 0) {
+                return $srcMask;
+            }
+            if (!array_key_exists($rowNum - 1, $rowKeys)) {
+                return false;
+            }
+            $rKey = $rowKeys[$rowNum - 1];
+            if (!is_array($srcMask)) {
+                return $srcMask;
+            }
+
+            return isset($srcMask[$rKey]) && is_array($srcMask[$rKey]) ? [$rKey => $srcMask[$rKey]] : false;
+        }
+
+        if (!array_key_exists($colNum - 1, $colKeys)) {
+            return false;
+        }
+        $cKey = $colKeys[$colNum - 1];
+        if ($rowNum === 0) {
+            $colMask = [];
+            $hasText = false;
+            foreach ($rowKeys as $rk) {
+                $rawCellMask = is_array($srcMask)
+                    ? (is_array($srcMask[$rk] ?? null) ? ($srcMask[$rk][$cKey] ?? false) : false)
+                    : $srcMask;
+                $cellMask = (is_bool($rawCellMask) || is_array($rawCellMask)) ? $rawCellMask : false;
+                $colMask[] = [$cellMask];
+                if ($cellMask === true || is_array($cellMask)) {
+                    $hasText = true;
+                }
+            }
+
+            return $hasText ? $colMask : false;
+        }
+
+        if (!array_key_exists($rowNum - 1, $rowKeys)) {
+            return false;
+        }
+        $rKey = $rowKeys[$rowNum - 1];
+        $rawCellMask = is_array($srcMask)
+            ? (is_array($srcMask[$rKey] ?? null) ? ($srcMask[$rKey][$cKey] ?? false) : false)
+            : $srcMask;
+
+        return (is_bool($rawCellMask) || is_array($rawCellMask)) ? $rawCellMask : false;
+    }
+
+    public static function formatFloatForConcat(float|int $value): string
+    {
+        if (is_int($value)) {
+            if ($value > -1_000_000_000_000_000 && $value < 1_000_000_000_000_000) {
+                return (string) $value;
+            }
+            $value = (float) $value;
+        }
+        if (!is_finite($value)) {
+            return is_nan($value) ? 'NAN' : ($value < 0.0 ? '-INF' : 'INF');
+        }
+        if ($value === 0.0) {
+            return '0';
+        }
+        $formatted = sprintf('%.15H', $value);
+
+        return is_infinite((float) $formatted) ? sprintf('%.17H', $value) : $formatted;
+    }
+
+    private static function floatToConcatString(mixed $operand): mixed
+    {
+        if (
+            is_float($operand)
+            || (is_int($operand) && ($operand >= 1_000_000_000_000_000 || $operand <= -1_000_000_000_000_000))
+        ) {
+            return self::formatFloatForConcat($operand);
+        }
+
+        return $operand;
     }
 
     private static function isNumericOrBool(mixed $operand): bool

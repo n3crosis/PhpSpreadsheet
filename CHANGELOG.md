@@ -33,6 +33,7 @@ Some earlier branches remain supported and security fixes are applied to them; i
 
 ### Fixed
 
+- Binary comparisons rank numeric strings as text, apply transitive Excel word-sort hyphen collation (`"2a" < "5" < "-5"`), preserve numeric-string matching and full double precision for `=`/`<>` criteria in `COUNTIF`/`SUMIF`/`AVERAGEIF`/`D*`, compare floats at 15 significant digits instead of with a fixed `1e-13` absolute epsilon, preserve exact IEEE-754 float precision in XLSX numeric serialization, format floats and large integers at 15 significant digits in text/concatenation functions, and align conditional-formatting `CellMatcher` comparisons and `CellValue` wizard round-trips.
 - `EDATE()` and `EOMONTH()` truncate a negative fraction of months towards 0, as Excel does, so `EDATE(DATE(2024,1,15),-1.9)` moves back one month instead of two. [PR #5204](https://github.com/PHPOffice/PhpSpreadsheet/pull/5204)
 - `WEEKDAY()` accepts return types 11 to 17, which number the days from 1 starting on Monday to Sunday respectively, instead of returning `#NUM!`. [PR #5203](https://github.com/PHPOffice/PhpSpreadsheet/pull/5203)
 - `UNICHAR()` of a surrogate code point (55296 to 57343) returns `#N/A`, as in Excel, instead of an empty string. [PR #5202](https://github.com/PHPOffice/PhpSpreadsheet/pull/5202)

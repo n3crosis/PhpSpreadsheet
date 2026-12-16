@@ -74,9 +74,12 @@ class CellValue extends WizardAbstract implements WizardInterface
     /** @param null|bool|float|int|string $value value to be wrapped */
     protected function wrapValue(mixed $value, string $operandValueType): float|int|string
     {
-        if (!is_numeric($value) && !is_bool($value) && null !== $value) {
+        if (is_string($value)) {
             if ($operandValueType === Wizard::VALUE_TYPE_LITERAL) {
                 return '"' . str_replace('"', '""', $value) . '"';
+            }
+            if (str_starts_with(ltrim($value), '=')) {
+                return $value;
             }
 
             return $this->cellConditionCheck($value);
@@ -117,6 +120,25 @@ class CellValue extends WizardAbstract implements WizardInterface
         return str_replace('""', '"', $condition);
     }
 
+    private static function isQuotedStringLiteral(string $condition): bool
+    {
+        $length = strlen($condition);
+        if ($length < 2 || $condition[0] !== '"') {
+            return false;
+        }
+        for ($i = 1; $i < $length; ++$i) {
+            if ($condition[$i] === '"') {
+                if ($i + 1 < $length && $condition[$i + 1] === '"') {
+                    ++$i;
+                } else {
+                    return $i === $length - 1;
+                }
+            }
+        }
+
+        return false;
+    }
+
     public static function fromConditional(Conditional $conditional, string $cellRange = 'A1'): WizardInterface
     {
         if ($conditional->getConditionType() !== Conditional::CONDITION_CELLIS) {
@@ -133,19 +155,29 @@ class CellValue extends WizardAbstract implements WizardInterface
             // Best-guess to try and identify if the text is a string literal, a cell reference or a formula?
             $operandValueType = Wizard::VALUE_TYPE_LITERAL;
             if (is_string($condition)) {
+                if (str_starts_with(ltrim($condition), '=')) {
+                    $wizard->operand[$index] = $condition;
+                    $wizard->operandValueType[$index] = Wizard::VALUE_TYPE_FORMULA;
+
+                    continue;
+                }
                 if (Calculation::keyInExcelConstants($condition)) {
                     $condition = Calculation::getExcelConstants($condition);
                 } elseif (preg_match('/^' . Calculation::CALCULATION_REGEXP_CELLREF_RELATIVE . '$/i', $condition)) {
                     $operandValueType = Wizard::VALUE_TYPE_CELL;
                     $condition = self::reverseAdjustCellRef($condition, $cellRange);
-                } elseif (
-                    preg_match('/\(\)/', $condition)
-                    || preg_match('/' . Calculation::CALCULATION_REGEXP_CELLREF_RELATIVE . '/i', $condition)
-                ) {
+                } elseif (self::isQuotedStringLiteral($condition)) {
+                    // Leave one outer quote layer intact; operand() -> validateOperand() unwraps it once.
+                } elseif (is_numeric($condition) && preg_match('/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/', $condition) === 1) {
+                    $numeric = 0 + $condition;
+                    if (is_finite((float) $numeric)) {
+                        $condition = $numeric;
+                    } else {
+                        $operandValueType = Wizard::VALUE_TYPE_FORMULA;
+                    }
+                } else {
                     $operandValueType = Wizard::VALUE_TYPE_FORMULA;
                     $condition = self::reverseAdjustCellRef($condition, $cellRange);
-                } else {
-                    $condition = self::unwrapString($condition);
                 }
             }
             $wizard->operand($index, $condition, $operandValueType);

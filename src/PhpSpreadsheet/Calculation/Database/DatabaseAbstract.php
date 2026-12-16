@@ -153,16 +153,17 @@ abstract class DatabaseAbstract
     private static function buildCondition(mixed $criterion, string $criterionName): string
     {
         $ifCondition = Functions::ifCondition($criterion);
+        $placeholderToken = self::placeholderToken($criterionName);
 
         // Check for wildcard characters used in the condition
         $result = preg_match('/(?<operator>[^"]*)(?<operand>".*[*?].*")/ui', $ifCondition, $matches);
         if ($result !== 1) {
-            return self::buildComparison($criterionName, $ifCondition);
+            return self::buildComparison($placeholderToken, $ifCondition);
         }
 
         $trueFalse = ($matches['operator'] !== '<>');
         $wildcard = WildcardMatch::wildcard($matches['operand']);
-        $condition = "WILDCARDMATCH([:{$criterionName}],{$wildcard})";
+        $condition = "WILDCARDMATCH([:{$placeholderToken}],{$wildcard})";
         if ($trueFalse === false) {
             $condition = "NOT({$condition})";
         }
@@ -173,10 +174,10 @@ abstract class DatabaseAbstract
     /**
      * A criterion such as ">0", "<m" or "<TRUE" only matches values of the same type as its operand.
      * In a formula, text is greater than any number, but the text "abc" does not match ">0".
-     * Such a comparison gets a placeholder that names the type of its operand, [N:name], [L:name] or [T:name],
+     * Such a comparison gets a placeholder that names the type of its operand, [N:token], [L:token] or [T:token],
      * and processCondition() replaces the whole comparison with FALSE for a value of another type.
      */
-    private static function buildComparison(string $criterionName, string $ifCondition): string
+    private static function buildComparison(string $placeholderToken, string $ifCondition): string
     {
         $result = preg_match('/^(?:<=|>=|<(?!>)|>)(?<operand>.+)$/s', $ifCondition, $matches);
         if ($result === 1) {
@@ -190,11 +191,14 @@ abstract class DatabaseAbstract
                 $type = 'T';
             }
             if ($type !== null) {
-                return "[{$type}:{$criterionName}]{$ifCondition}";
+                return "[{$type}:{$placeholderToken}]{$ifCondition}";
             }
         }
+        if (preg_match('/^(?:=|<>)(?<operand>.+)$/s', $ifCondition, $eqMatches) === 1 && is_numeric($eqMatches['operand'])) {
+            return "[NE:{$placeholderToken}]{$ifCondition}";
+        }
 
-        return "[:{$criterionName}]{$ifCondition}";
+        return "[:{$placeholderToken}]{$ifCondition}";
     }
 
     /**
@@ -247,19 +251,61 @@ abstract class DatabaseAbstract
             if (is_string($dataValue)) {
                 $dataValue = Calculation::wrapResult(strtoupper($dataValue));
             }
-            $dataValue = StringHelper::convertToString($dataValue);
-        }
-
-        $value = $dataValues[$key];
-        foreach (['N' => is_int($value) || is_float($value), 'L' => is_bool($value), 'T' => is_string($value)] as $type => $sameType) {
-            $placeholder = "[{$type}:{$criterion}]";
-            if (str_contains($conditions, $placeholder)) {
-                $conditions = $sameType
-                    ? str_replace($placeholder, $dataValue, $conditions)
-                    : (string) preg_replace('/' . preg_quote($placeholder, '/') . '(?:<=|>=|<|>)(?:"(?:[^"]|"")*"|[^,)]*)/', 'FALSE', $conditions);
+            if (is_float($dataValue) && is_finite($dataValue)) {
+                $dataValue = $dataValue === 0.0 ? '0' : sprintf('%.17H', $dataValue);
+            } else {
+                $dataValue = StringHelper::convertToString($dataValue);
             }
         }
 
-        return str_replace('[:' . $criterion . ']', $dataValue, $conditions);
+        $placeholderToken = self::placeholderToken($criterion);
+        $value = $dataValues[$key];
+        foreach (['N' => is_int($value) || is_float($value), 'L' => is_bool($value), 'T' => is_string($value)] as $type => $sameType) {
+            $placeholder = "[{$type}:{$placeholderToken}]";
+            if (str_contains($conditions, $placeholder)) {
+                $conditions = $sameType
+                    ? self::replaceOutsideQuotes($conditions, $placeholder, $dataValue)
+                    : self::replaceTypedComparisonOutsideQuotes($conditions, $placeholder);
+            }
+        }
+
+        $numericEqPlaceholder = "[NE:{$placeholderToken}]";
+        if (str_contains($conditions, $numericEqPlaceholder)) {
+            $numericEqValue = $dataValue;
+            if (is_string($value) && is_numeric($value)) {
+                $coerced = 0 + $value;
+                if (is_int($coerced)) {
+                    $numericEqValue = (string) $coerced;
+                } elseif (is_finite($coerced)) {
+                    $numericEqValue = $coerced === 0.0 ? '0' : sprintf('%.17H', $coerced);
+                }
+            }
+            $conditions = self::replaceOutsideQuotes($conditions, $numericEqPlaceholder, $numericEqValue);
+        }
+
+        return self::replaceOutsideQuotes($conditions, '[:' . $placeholderToken . ']', $dataValue);
+    }
+
+    private static function placeholderToken(string $criterionName): string
+    {
+        return bin2hex($criterionName);
+    }
+
+    private static function replaceOutsideQuotes(string $conditions, string $search, string $replace): string
+    {
+        return (string) preg_replace_callback(
+            '/"(?:[^"]|"")*"|' . preg_quote($search, '/') . '/',
+            static fn (array $matches): string => $matches[0][0] === Calculation::FORMULA_STRING_QUOTE ? $matches[0] : $replace,
+            $conditions
+        );
+    }
+
+    private static function replaceTypedComparisonOutsideQuotes(string $conditions, string $placeholder): string
+    {
+        return (string) preg_replace_callback(
+            '/"(?:[^"]|"")*"|' . preg_quote($placeholder, '/') . '(?:<=|>=|<|>)(?:"(?:[^"]|"")*"|[^,)]*)/',
+            static fn (array $matches): string => $matches[0][0] === Calculation::FORMULA_STRING_QUOTE ? $matches[0] : 'FALSE',
+            $conditions
+        );
     }
 }

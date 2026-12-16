@@ -31,6 +31,9 @@ class Helpers
         if ($throwIfError && is_string($value) && ErrorValue::isError($value, true)) {
             throw new CalcExp($value);
         }
+        if (is_float($value) || is_int($value)) {
+            return Calculation::formatFloatForConcat($value);
+        }
 
         return StringHelper::convertToString($value);
     }

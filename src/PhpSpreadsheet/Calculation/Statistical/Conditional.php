@@ -34,7 +34,11 @@ class Conditional
     public static function AVERAGEIF(mixed $range, mixed $condition, mixed $averageRange = []): null|int|float|string
     {
         if ($condition !== null && !is_array($condition)) {
-            $condition = StringHelper::convertToString($condition);
+            if (is_float($condition) && is_finite($condition)) {
+                $condition = $condition === 0.0 ? '0' : sprintf('%.17H', $condition);
+            } else {
+                $condition = StringHelper::convertToString($condition);
+            }
         }
         if (!is_array($range) || !is_array($averageRange) || array_key_exists(0, $range) || array_key_exists(0, $averageRange)) {
             $refError = ExcelError::REF();
