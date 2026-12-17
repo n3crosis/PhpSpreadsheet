@@ -5,6 +5,7 @@ namespace PhpOffice\PhpSpreadsheet\Cell;
 use PhpOffice\PhpSpreadsheet\Calculation\Calculation;
 use PhpOffice\PhpSpreadsheet\Calculation\Exception as CalculationException;
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
+use PhpOffice\PhpSpreadsheet\Calculation\Information\ErrorValue;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
 use PhpOffice\PhpSpreadsheet\Collection\Cells;
 use PhpOffice\PhpSpreadsheet\Exception as SpreadsheetException;
@@ -582,25 +583,32 @@ class Cell implements Stringable
                 }
                 if ($spill) {
                     $result = ExcelError::SPILL();
+                    $calculation->clearCellResultIsText($thisworksheet->getTitle(), $coordinate);
                 }
                 if (is_array($result)) {
+                    $spillTextMask = $calculation->getCellAnchorTextMask($thisworksheet->getTitle(), $coordinate, $result);
                     $newRow = $row = $this->getRow();
                     $newColumn = $column = $this->getColumn();
-                    foreach ($result as $resultRow) {
+                    foreach ($result as $rKey => $resultRow) {
                         if (is_array($resultRow)) {
+                            $rowMask = is_array($spillTextMask) ? ($spillTextMask[$rKey] ?? false) : $spillTextMask;
                             $newColumn = $column;
-                            foreach ($resultRow as $resultValue) {
+                            foreach ($resultRow as $cKey => $resultValue) {
                                 if ($row !== $newRow || $column !== $newColumn) {
-                                    $thisworksheet
-                                        ->getCell($newColumn . $newRow)
-                                        ->setValue($resultValue);
+                                    $elemIsText = is_array($rowMask)
+                                        ? (($rowMask[$cKey] ?? false) === true)
+                                        : ($rowMask === true);
+                                    self::writeSpilledCellValue($thisworksheet->getCell($newColumn . $newRow), $resultValue, $elemIsText);
                                 }
                                 StringHelper::stringIncrement($newColumn);
                             }
                             ++$newRow;
                         } else {
                             if ($row !== $newRow || $column !== $newColumn) {
-                                $thisworksheet->getCell($newColumn . $newRow)->setValue($resultRow);
+                                $elemIsText = is_array($spillTextMask)
+                                    ? (($spillTextMask[$rKey] ?? false) === true)
+                                    : ($spillTextMask === true);
+                                self::writeSpilledCellValue($thisworksheet->getCell($newColumn . $newRow), $resultRow, $elemIsText);
                             }
                             StringHelper::stringIncrement($newColumn);
                         }
@@ -1197,5 +1205,21 @@ class Cell implements Stringable
         $newColStr = Coordinate::stringFromColumnIndex($newCol);
 
         return $this->getWorksheet()->getCell("$newColStr$row");
+    }
+
+    /**
+     * Write a spilled dynamic-array value into a neighbor cell while preserving text type
+     * so numeric strings (e.g. "10") and error-shaped text (e.g. "#N/A") are not re-bound as
+     * numbers or errors by the default value binder.
+     */
+    private static function writeSpilledCellValue(self $targetCell, mixed $value, bool $isText): void
+    {
+        if (is_string($value) && ($isText || !ErrorValue::isError($value, true))) {
+            $targetCell->setValueExplicit($value, DataType::TYPE_STRING);
+
+            return;
+        }
+
+        $targetCell->setValue($value);
     }
 }

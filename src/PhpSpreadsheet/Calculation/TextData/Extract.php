@@ -3,6 +3,7 @@
 namespace PhpOffice\PhpSpreadsheet\Calculation\TextData;
 
 use PhpOffice\PhpSpreadsheet\Calculation\ArrayEnabled;
+use PhpOffice\PhpSpreadsheet\Calculation\Calculation;
 use PhpOffice\PhpSpreadsheet\Calculation\Exception as CalcExp;
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
@@ -123,11 +124,11 @@ class Extract
      *                             The default is a #N/A Error
      *                          Or can be an array of values
      *
-     * @return array<mixed>|string the string extracted from text before the delimiter; or the $ifNotFound value
+     * @return array<mixed>|bool|float|int|string the string extracted from text before the delimiter; or the $ifNotFound value
      *         If an array of values is passed for any of the arguments, then the returned result
      *            will also be an array with matching dimensions
      */
-    public static function before(mixed $text, $delimiter, mixed $instance = 1, mixed $matchMode = 0, mixed $matchEnd = 0, mixed $ifNotFound = '#N/A'): array|string
+    public static function before(mixed $text, $delimiter, mixed $instance = 1, mixed $matchMode = 0, mixed $matchEnd = 0, mixed $ifNotFound = '#N/A'): array|bool|float|int|string
     {
         if (is_array($text) || is_array($instance) || is_array($matchMode) || is_array($matchEnd) || is_array($ifNotFound)) {
             return self::evaluateArrayArgumentsIgnore([self::class, __FUNCTION__], 1, $text, $delimiter, $instance, $matchMode, $matchEnd, $ifNotFound);
@@ -145,7 +146,7 @@ class Extract
         $matchEnd = (int) StringHelper::convertToString($matchEnd);
 
         $split = self::validateTextBeforeAfter($text, $delimiter, $instance, $matchMode, $matchEnd, $ifNotFound);
-        if (is_string($split)) {
+        if (!is_array($split)) {
             return $split;
         }
         if (Helpers::extractString(Functions::flattenSingleValue($delimiter ?? '')) === '') {
@@ -187,11 +188,11 @@ class Extract
      *                             The default is a #N/A Error
      *                          Or can be an array of values
      *
-     * @return array<mixed>|string the string extracted from text before the delimiter; or the $ifNotFound value
+     * @return array<mixed>|bool|float|int|string the string extracted from text before the delimiter; or the $ifNotFound value
      *         If an array of values is passed for any of the arguments, then the returned result
      *            will also be an array with matching dimensions
      */
-    public static function after(mixed $text, $delimiter, mixed $instance = 1, mixed $matchMode = 0, mixed $matchEnd = 0, mixed $ifNotFound = '#N/A'): array|string
+    public static function after(mixed $text, $delimiter, mixed $instance = 1, mixed $matchMode = 0, mixed $matchEnd = 0, mixed $ifNotFound = '#N/A'): array|bool|float|int|string
     {
         if (is_array($text) || is_array($instance) || is_array($matchMode) || is_array($matchEnd) || is_array($ifNotFound)) {
             return self::evaluateArrayArgumentsIgnore([self::class, __FUNCTION__], 1, $text, $delimiter, $instance, $matchMode, $matchEnd, $ifNotFound);
@@ -209,7 +210,7 @@ class Extract
         $matchEnd = (int) StringHelper::convertToString($matchEnd);
 
         $split = self::validateTextBeforeAfter($text, $delimiter, $instance, $matchMode, $matchEnd, $ifNotFound);
-        if (is_string($split)) {
+        if (!is_array($split)) {
             return $split;
         }
         if (Helpers::extractString(Functions::flattenSingleValue($delimiter ?? '')) === '') {
@@ -230,18 +231,21 @@ class Extract
     }
 
     /**
-     * @param null|array<string>|string $delimiter
      * @param array<string>|scalar $ifNotFound
      *
-     * @return array<string>|string
+     * @return array<string>|bool|float|int|string
      */
-    private static function validateTextBeforeAfter(string $text, null|array|string $delimiter, int $instance, int $matchMode, int $matchEnd, mixed $ifNotFound): array|string
+    private static function validateTextBeforeAfter(string $text, mixed $delimiter, int $instance, int $matchMode, int $matchEnd, mixed $ifNotFound): array|bool|float|int|string
     {
         $flags = self::matchFlags($matchMode);
         $delimiter = self::buildDelimiter($delimiter);
 
         if (preg_match('/' . $delimiter . "/{$flags}", $text) === 0 && $matchEnd === 0) {
-            return is_array($ifNotFound) ? $ifNotFound : StringHelper::convertToString($ifNotFound);
+            if (is_int($ifNotFound) || is_float($ifNotFound) || is_bool($ifNotFound)) {
+                return $ifNotFound;
+            }
+
+            return StringHelper::convertToString($ifNotFound);
         }
 
         $split = preg_split('/' . $delimiter . "/{$flags}", $text, 0, PREG_SPLIT_NO_EMPTY | PREG_SPLIT_DELIM_CAPTURE);
@@ -263,25 +267,31 @@ class Extract
     }
 
     /**
-     * @param null|array<string>|string $delimiter the text that marks the point before which you want to extract
-     *                                 Multiple delimiters can be passed as an array of string values
+     * @param mixed $delimiter the text that marks the point before which you want to extract
+     *                           Multiple delimiters can be passed as an array of string values
      */
-    private static function buildDelimiter($delimiter): string
+    private static function buildDelimiter(mixed $delimiter): string
     {
         if (is_array($delimiter)) {
-            /** @var array<?string> */
             $delimiter = Functions::flattenArray($delimiter);
             $quotedDelimiters = array_map(
-                fn (?string $delimiter): string => preg_quote($delimiter ?? '', '/'),
+                static fn (mixed $item): string => preg_quote(
+                    (is_float($item) || is_int($item))
+                        ? Calculation::formatFloatForConcat($item)
+                        : StringHelper::convertToString($item),
+                    '/'
+                ),
                 $delimiter
             );
             $delimiters = implode('|', $quotedDelimiters);
 
             return '(' . $delimiters . ')';
         }
-        /** @var ?string $delimiter */
+        $delimiterStr = (is_float($delimiter) || is_int($delimiter))
+            ? Calculation::formatFloatForConcat($delimiter)
+            : StringHelper::convertToString($delimiter);
 
-        return '(' . preg_quote($delimiter ?? '', '/') . ')';
+        return '(' . preg_quote($delimiterStr, '/') . ')';
     }
 
     private static function matchFlags(int $matchMode): string

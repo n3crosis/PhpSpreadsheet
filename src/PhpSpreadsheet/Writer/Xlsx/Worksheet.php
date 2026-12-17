@@ -627,6 +627,8 @@ class Worksheet extends WriterPart
                 // Formula
                 if (is_bool($formula)) {
                     $formula = $formula ? 'TRUE' : 'FALSE';
+                } elseif (is_float($formula) && is_finite($formula)) {
+                    $formula = self::formatFloatForXml($formula);
                 }
                 $objWriter->writeElement('formula', FunctionPrefix::addFunctionPrefix("$formula"));
             }
@@ -1571,11 +1573,33 @@ class Worksheet extends WriterPart
         }
     }
 
+    private static function formatFloatForXml(float $value): string
+    {
+        if ($value == 0.0) {
+            return '0';
+        }
+        foreach ([15, 16, 17] as $precision) {
+            $formatted = sprintf("%.{$precision}H", $value);
+            if ((float) $formatted === $value) {
+                return $formatted;
+            }
+        }
+
+        return sprintf('%.17H', $value);
+    }
+
     private function writeCellNumeric(XMLWriter $objWriter, float|int $cellValue): void
     {
-        $result = StringHelper::convertToString($cellValue);
-        if (is_float($cellValue) && !str_contains($result, '.')) {
-            $result .= '.0';
+        if (is_float($cellValue) && is_finite($cellValue)) {
+            $result = self::formatFloatForXml($cellValue);
+            if (!str_contains($result, '.') && !str_contains($result, 'E')) {
+                $result .= '.0';
+            }
+        } else {
+            $result = StringHelper::convertToString($cellValue);
+            if (is_float($cellValue) && !str_contains($result, '.')) {
+                $result .= '.0';
+            }
         }
         $objWriter->writeElement('v', $result);
     }
@@ -1653,6 +1677,8 @@ class Worksheet extends WriterPart
             }
             $result = (int) $result;
             $calculatedValueString = (string) $result;
+        } elseif (is_float($result) && is_finite($result)) {
+            $calculatedValueString = self::formatFloatForXml($result);
         }
 
         if (isset($attributes['ref'])) {
@@ -1679,7 +1705,10 @@ class Worksheet extends WriterPart
                 && $this->getParentWriter()->getOffice2003Compatibility() === false
                 && $this->getParentWriter()->getPreCalculateFormulas()
             ) {
-                $objWriter->writeElement('v', (string) $result);
+                $objWriter->writeElement(
+                    'v',
+                    is_float($result) && is_finite($result) ? self::formatFloatForXml($result) : (string) $result
+                );
             }
         } else {
             $objWriter->writeElement('f', FunctionPrefix::addFunctionPrefixStripEquals($cellValue));

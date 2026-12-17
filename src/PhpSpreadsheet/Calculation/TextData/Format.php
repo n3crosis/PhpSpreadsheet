@@ -300,6 +300,8 @@ class Format
             $value = str_replace("\n", '', $value);
         } elseif (is_bool($value)) {
             $value = Calculation::getLocaleBoolean($value ? 'TRUE' : 'FALSE');
+        } elseif (is_float($value) || is_int($value)) {
+            return Calculation::formatFloatForConcat($value);
         }
 
         return StringHelper::convertToString($value);

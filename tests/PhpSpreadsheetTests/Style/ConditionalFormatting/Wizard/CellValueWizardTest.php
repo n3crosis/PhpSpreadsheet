@@ -265,4 +265,71 @@ class CellValueWizardTest extends TestCase
     {
         self::assertTrue(Wizard\CellValue::compareKeys());
     }
+
+    public function testNumericStringLiteralPreservesQuotes(): void
+    {
+        /** @var Wizard\CellValue $wizard */
+        $wizard = $this->wizardFactory->newRule(Wizard::CELL_VALUE);
+        $wizard->setStyle($this->style);
+        $wizard->equals('10');
+
+        $conditional = $wizard->getConditional();
+        self::assertSame(['"10"'], $conditional->getConditions());
+
+        $roundTripped = Wizard::fromConditional($conditional, $this->range)->getConditional();
+        self::assertSame(['"10"'], $roundTripped->getConditions());
+
+        $numericConditional = (new Conditional())
+            ->setConditionType(Conditional::CONDITION_CELLIS)
+            ->setOperatorType(Conditional::OPERATOR_EQUAL)
+            ->setConditions(['10']);
+        $roundTrippedNumeric = Wizard::fromConditional($numericConditional, $this->range)->getConditional();
+        self::assertSame([10], $roundTrippedNumeric->getConditions());
+
+        // Overflowing numeric bounds remain unquoted formula expressions rather than becoming text literals
+        $overflowConditional = (new Conditional())
+            ->setConditionType(Conditional::CONDITION_CELLIS)
+            ->setOperatorType(Conditional::OPERATOR_BETWEEN)
+            ->setConditions([0, '1e309']);
+        $roundTrippedOverflow = Wizard::fromConditional($overflowConditional, $this->range)->getConditional();
+        self::assertSame([0, '1e309'], $roundTrippedOverflow->getConditions());
+
+        // Literal surrounding quotes are unwrapped only once during Wizard reconstruction
+        $quotedLiteralConditional = (new Conditional())
+            ->setConditionType(Conditional::CONDITION_CELLIS)
+            ->setOperatorType(Conditional::OPERATOR_BETWEEN)
+            ->setConditions(['"""z"""', '"m"']);
+        $roundTrippedQuoted = Wizard::fromConditional($quotedLiteralConditional, $this->range)->getConditional();
+        self::assertSame(['"""z"""', '"m"'], $roundTrippedQuoted->getConditions());
+
+        // Formula expressions without cell refs or () remain formulas, while quoted string literals stay literals
+        foreach (['MIN(1,2)', '3+1', '10%', '"a"&"b"'] as $formulaBound) {
+            /** @var Wizard\CellValue $formulaWizard */
+            $formulaWizard = $this->wizardFactory->newRule(Wizard::CELL_VALUE);
+            $formulaWizard->setStyle($this->style);
+            $formulaWizard->between(0)->and($formulaBound, Wizard::VALUE_TYPE_FORMULA);
+            $formulaCond = $formulaWizard->getConditional();
+            self::assertSame([0, $formulaBound], $formulaCond->getConditions());
+            self::assertSame([0, $formulaBound], Wizard::fromConditional($formulaCond, $this->range)->getConditional()->getConditions());
+        }
+        foreach (['"A1"', '"MIN(1,2)"', '"SQRT()"', '""'] as $quotedLiteral) {
+            $litCond = (new Conditional())
+                ->setConditionType(Conditional::CONDITION_CELLIS)
+                ->setOperatorType(Conditional::OPERATOR_EQUAL)
+                ->setConditions([$quotedLiteral]);
+            self::assertSame([$quotedLiteral], Wizard::fromConditional($litCond, $this->range)->getConditional()->getConditions());
+        }
+
+        // Trailing-dot numeric strings ('5.') and leading-whitespace '=' conditions remain raw formulas
+        $dotCond = (new Conditional())
+            ->setConditionType(Conditional::CONDITION_CELLIS)
+            ->setOperatorType(Conditional::OPERATOR_EQUAL)
+            ->setConditions(['5.']);
+        self::assertSame(['5.'], Wizard::fromConditional($dotCond, $this->range)->getConditional()->getConditions());
+        $leadEqCond = (new Conditional())
+            ->setConditionType(Conditional::CONDITION_CELLIS)
+            ->setOperatorType(Conditional::OPERATOR_BETWEEN)
+            ->setConditions([' =B1', ' =C1']);
+        self::assertSame([' =B1', ' =C1'], Wizard::fromConditional($leadEqCond, 'C5')->getConditional()->getConditions());
+    }
 }

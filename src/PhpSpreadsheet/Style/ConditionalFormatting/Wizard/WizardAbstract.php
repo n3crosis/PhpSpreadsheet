@@ -71,6 +71,7 @@ abstract class WizardAbstract
     {
         if (
             $operandValueType === Wizard::VALUE_TYPE_LITERAL
+            && strlen($operand) >= 2
             && str_starts_with($operand, '"')
             && str_ends_with($operand, '"')
         ) {

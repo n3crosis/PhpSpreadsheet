@@ -3,7 +3,6 @@
 namespace PhpOffice\PhpSpreadsheet\Calculation\LookupRef;
 
 use PhpOffice\PhpSpreadsheet\Calculation\ArrayEnabled;
-use PhpOffice\PhpSpreadsheet\Calculation\Functions;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
 
 class Selection
@@ -27,25 +26,38 @@ class Selection
     public static function choose(mixed $chosenEntry, mixed ...$chooseArgs): mixed
     {
         if (is_array($chosenEntry)) {
-            return self::evaluateArrayArgumentsSubset([self::class, __FUNCTION__], 1, $chosenEntry, ...$chooseArgs);
+            if (count($chosenEntry) === 1) {
+                $firstRow = reset($chosenEntry);
+                if (is_array($firstRow) && count($firstRow) === 1 && !is_array(reset($firstRow))) {
+                    $chosenEntry = reset($firstRow);
+                }
+            }
+            if (is_array($chosenEntry)) {
+                return self::evaluateArrayArgumentsSubset([self::class, __FUNCTION__], 1, $chosenEntry, ...$chooseArgs);
+            }
         }
 
         $entryCount = count($chooseArgs) - 1;
 
-        if (is_numeric($chosenEntry)) {
-            --$chosenEntry;
-        } else {
+        if (!is_numeric($chosenEntry)) {
             return ExcelError::VALUE();
         }
-        $chosenEntry = (int) floor($chosenEntry);
-        if (($chosenEntry < 0) || ($chosenEntry > $entryCount)) {
+        $floatEntry = floor((float) $chosenEntry) - 1.0;
+        if (!is_finite($floatEntry) || $floatEntry < 0.0 || $floatEntry > (float) $entryCount) {
             return ExcelError::VALUE();
         }
+        $chosenEntry = (int) $floatEntry;
 
-        if (is_array($chooseArgs[$chosenEntry])) {
-            return Functions::flattenArray($chooseArgs[$chosenEntry]);
+        $selected = $chooseArgs[$chosenEntry];
+        if (is_array($selected)) {
+            $reindexed = [];
+            foreach ($selected as $row) {
+                $reindexed[] = is_array($row) ? array_values($row) : $row;
+            }
+
+            return $reindexed;
         }
 
-        return $chooseArgs[$chosenEntry];
+        return $selected;
     }
 }
