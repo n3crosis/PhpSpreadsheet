@@ -28,9 +28,11 @@ class Helpers
     private static function adjustSheetTitle(string &$sheetTitle, ?string $value): void
     {
         if ($sheetTitle) {
-            $sheetTitle .= '!';
-            if (stripos($value ?? '', $sheetTitle) === 0) {
+            [$prefix] = Worksheet::extractSheetTitle($value, true, true);
+            if ($prefix !== null && $prefix !== '') {
                 $sheetTitle = '';
+            } else {
+                $sheetTitle = "'" . str_replace("'", "''", $sheetTitle) . "'!";
             }
         }
     }

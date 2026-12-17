@@ -24,6 +24,11 @@ class FunctionPrefixTest extends TestCase
     {
         return [
             'Basic Legacy Function' => ['SUM()', 'SUM()'],
+            'spill on quoted sheet' => ["SUM(_xlfn.ANCHORARRAY('Sales!A1'!B2))", "SUM('Sales!A1'!B2#)"],
+            'spill inside title' => ["'Sales!A1#'!B2", "'Sales!A1#'!B2"],
+            'spill inside title after @' => ["@'Sales!A1#'!B2", "@'Sales!A1#'!B2"],
+            'spill inside title after {' => ["{'Sales!A1#'!B2}", "{'Sales!A1#'!B2}"],
+            'quoted spill as text' => ["\"'Sales!A1'!B2#\"", "\"'Sales!A1'!B2#\""],
             'New Function without Prefix' => ['_xlfn.ARABIC()', 'ARABIC()'],
             'New Function already Prefixed' => ['_xlfn.ARABIC()', '_xlfn.ARABIC()'],
             'New Function requiring Double-Prefix' => ['_xlfn._xlws.FILTER()', 'FILTER()'],

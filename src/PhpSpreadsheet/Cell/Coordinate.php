@@ -2,6 +2,7 @@
 
 namespace PhpOffice\PhpSpreadsheet\Cell;
 
+use PhpOffice\PhpSpreadsheet\Calculation\Calculation;
 use PhpOffice\PhpSpreadsheet\Exception;
 use PhpOffice\PhpSpreadsheet\Shared\StringHelper;
 use PhpOffice\PhpSpreadsheet\Worksheet\Validations;
@@ -16,7 +17,7 @@ use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 abstract class Coordinate
 {
     public const A1_COORDINATE_REGEX = '/^(?<col>\$?[A-Z]{1,3})(?<row>\$?\d{1,7})$/i';
-    public const FULL_REFERENCE_REGEX = '/^(?:(?<worksheet>[^!]*)!)?(?<localReference>(?<firstCoordinate>[$]?[A-Z]{1,3}[$]?\d{1,7})(?:\:(?<secondCoordinate>[$]?[A-Z]{1,3}[$]?\d{1,7}))?)$/i';
+    public const FULL_REFERENCE_REGEX = '/^(?:(?<worksheet>' . Calculation::CALCULATION_REGEXP_QUOTED_SHEET . '|[^!]*)!)?(?<localReference>(?<firstCoordinate>[$]?[A-Z]{1,3}[$]?\d{1,7})(?:\:(?<secondCoordinate>[$]?[A-Z]{1,3}[$]?\d{1,7}))?)$/i';
 
     /**
      * Default range variable constant.
@@ -497,18 +498,15 @@ abstract class Coordinate
      */
     public static function extractAllCellReferencesInRange(string $cellRange): array
     {
-        if (substr_count($cellRange, '!') > 1) {
+        [$worksheet, $cellRange] = Worksheet::extractSheetTitle($cellRange, true);
+        if ($worksheet !== null && str_contains($worksheet, '!') && !preg_match('/^' . Calculation::CALCULATION_REGEXP_QUOTED_SHEET . '$/D', $worksheet)) {
             throw new Exception('3-D Range References are not supported');
         }
 
-        [$worksheet, $cellRange] = Worksheet::extractSheetTitle($cellRange, true);
         $quoted = '';
         if ($worksheet) {
             $quoted = Worksheet::nameRequiresQuotes($worksheet) ? "'" : '';
-            if (str_starts_with($worksheet, "'") && str_ends_with($worksheet, "'")) {
-                $worksheet = substr($worksheet, 1, -1);
-            }
-            $worksheet = str_replace("'", "''", $worksheet);
+            $worksheet = str_replace("'", "''", Worksheet::unApostrophizeTitle($worksheet));
         }
         [$ranges, $operators] = self::getCellBlocksFromRangeString($cellRange ?? 'A1');
 

@@ -9,6 +9,7 @@ use PhpOffice\PhpSpreadsheet\Exception as ssException;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\ConditionalFormatting\CellMatcher;
+use PhpOffice\PhpSpreadsheet\Style\ConditionalFormatting\Wizard\Expression;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -91,6 +92,20 @@ class CellMatcherTest extends TestCase
             'A36' => ['cellIs Comparison', 'A36', [true, false]],
             'A37' => ['cellIs Comparison', 'A37', [true, false]],
         ];
+    }
+
+    public function testQuotedWorksheetInExpression(): void
+    {
+        $this->spreadsheet = new Spreadsheet();
+        $sheet = $this->spreadsheet->createSheet()->setTitle("O'!A1");
+        $sheet->setCellValue('B2', 77);
+        $expression = "'O''!A1'!A1=77";
+        $conditional = (new Expression('B2'))->expression($expression)->getConditional();
+        $adjusted = "'O''!A1'!B2=77";
+        self::assertSame([$adjusted], $conditional->getConditions());
+        self::assertSame($expression, Expression::reverseAdjustCellRef($adjusted, 'B2'));
+        $matcher = new CellMatcher($this->spreadsheet->getActiveSheet()->getCell('B2'), 'B2');
+        self::assertTrue($matcher->evaluateConditional($conditional));
     }
 
     public function testNotInRange(): void

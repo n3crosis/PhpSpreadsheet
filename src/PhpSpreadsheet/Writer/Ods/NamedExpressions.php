@@ -61,7 +61,7 @@ class NamedExpressions
         );
         $this->objWriter->writeAttribute('table:base-cell-address', $this->convertAddress(
             $definedName,
-            "'" . $title . "'!\$A\$1"
+            "'" . str_replace("'", "''", $title) . "'!\$A\$1"
         ));
     }
 
@@ -70,7 +70,7 @@ class NamedExpressions
         $baseCell = '$A$1';
         $ws = $definedName->getWorksheet();
         if ($ws !== null) {
-            $baseCell = "'" . $ws->getTitle() . "'!$baseCell";
+            $baseCell = "'" . str_replace("'", "''", $ws->getTitle()) . "'!$baseCell";
         }
         $this->objWriter->writeAttribute('table:name', $definedName->getName());
         $this->objWriter->writeAttribute('table:base-cell-address', $this->convertAddress(

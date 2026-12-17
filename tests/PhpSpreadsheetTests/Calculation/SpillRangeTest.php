@@ -45,6 +45,8 @@ class SpillRangeTest extends TestCase
             'absolute bang' => ['!$A$1'],
             'qualified' => ['Sheet1!A1'],
             'quoted space' => ["'Sheet 1'!A1", 'Sheet 1'],
+            'embedded separator' => ["'Sales!Q1'!A1", 'Sales!Q1'],
+            'apostrophe before separator' => ["'O''!A1'!A1", "O'!A1"],
             'double quote' => ["'She\"et'!A1", 'She"et'],
             'double quotes at both ends' => ["'\"North\"'!A1", '"North"'],
             'both quote types' => ["'She\"et''s'!A1", "She\"et's"],

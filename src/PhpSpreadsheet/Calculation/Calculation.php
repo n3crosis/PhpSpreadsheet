@@ -33,25 +33,40 @@ class Calculation extends CalculationLocale
     //    Numeric operand
     const CALCULATION_REGEXP_NUMBER = '[-+]?\d*\.?\d+(e[-+]?\d+)?';
     //    String operand
-    const CALCULATION_REGEXP_STRING = '"(?:[^"]|"")*"';
+    const CALCULATION_REGEXP_STRING = '"(?:[^"]++|"")*+"';
     //    Opening bracket
     const CALCULATION_REGEXP_OPENBRACE = '\(';
     //    Function (allow for the old @ symbol that could be used to prefix a function, but we'll ignore it)
     const CALCULATION_REGEXP_FUNCTION = '@?(?:_xlfn\.)?(?:_xlws\.)?((?:__xludf\.)?[\p{L}][\p{L}\p{N}\.]*)[\s]*\(';
-    //    Cell reference, with or without a sheet reference)
-    const CALCULATION_REGEXP_CELLREF = '((([^\s,!&%^\/\*\+<>=:`-]{0,255})|(\'(?:[^\']|\'[^!])+?\')|(\"(?:[^\"]|\"[^!])+?\"))!)?\$?\b([a-z]{1,3})\$?(\d{1,7})(?![\w.])';
-    // Used only to detect spill operator #
-    const CALCULATION_REGEXP_CELLREF_SPILL = '/' . self::CALCULATION_REGEXP_CELLREF . '#/i';
+    // Consume runs and doubled quotes without backtracking or restarting inside a pair.
+    const CALCULATION_REGEXP_QUOTED_SHEET = "(?<!')'(?:[^']++|'')++'";
+
+    // Captures 1-5 are the prefix, title and its unquoted, single-quoted or double-quoted form.
+    // Accept legacy unescaped apostrophes at the tokenizer's starting offset (\G).
+    // Exclude previous match endings so preg_match_all cannot rescan each remaining suffix.
+    private const QUOTED_SHEET = '(' . self::CALCULATION_REGEXP_QUOTED_SHEET . "|\\G(?<![\\w.:#])'(?:[^']++|'[^!])++')"
+        . '|((?<!")"(?:[^"]++|"")++")';
+    private const UNQUOTED_SHEET = '[^\s\(,!&%^\/\*\+<>=:`\'"-]{0,255}+';
+    private const SHEET_PREFIX = '(((' . self::UNQUOTED_SHEET . ')|' . self::QUOTED_SHEET . ')!)?';
+    private const CELL_ADDRESS = '\$?\b([a-z]{1,3})\$?(\d{1,7})(?![\w.])';
+
+    const CALCULATION_REGEXP_CELLREF = self::SHEET_PREFIX . self::CELL_ADDRESS;
+    // RPN tokens already contain decoded quotes. Only the last ! before the address
+    // is a separator, even if the title itself contains an apostrophe followed by !.
+    private const CELLREF_TOKEN = '/^(((' . self::UNQUOTED_SHEET . ')|(\'.+\')|(".+"))!)?' . self::CELL_ADDRESS . '$/isD';
+    // When scanning a formula, do not restart inside a sheet title if the address
+    // following it isn't a spill (or isn't a cell at all, e.g. 'Sales!A1'!MyName).
+    private const CALCULATION_REGEXP_SKIP_QUOTED = '(?:' . self::CALCULATION_REGEXP_QUOTED_SHEET . '!|' . self::CALCULATION_REGEXP_STRING . ')(*SKIP)(*F)';
+    const CALCULATION_REGEXP_CELLREF_SPILL = '/' . self::CALCULATION_REGEXP_CELLREF . '#|' . self::CALCULATION_REGEXP_SKIP_QUOTED . '/i';
     //    Cell reference (with or without a sheet reference) ensuring absolute/relative
-    const CALCULATION_REGEXP_CELLREF_RELATIVE = '((([^\s\(,!&%^\/\*\+<>=:`-]{0,255})|(\'(?:[^\']|\'[^!])+?\')|(\"(?:[^\"]|\"[^!])+?\"))!)?(\$?\b[a-z]{1,3})(\$?\d{1,7})(?![\w.(])';
-    const CALCULATION_REGEXP_COLUMN_RANGE = '(((([^\s\(,!&%^\/\*\+<>=:`-]{0,255})|(\'(?:[^\']|\'[^!])+?\')|(\".(?:[^\"]|\"[^!])?\"))!)?(\$?[a-z]{1,3})):(?![.*])';
-    const CALCULATION_REGEXP_ROW_RANGE = '(((([^\s\(,!&%^\/\*\+<>=:`-]{0,255})|(\'(?:[^\']|\'[^!])+?\')|(\"(?:[^\"]|\"[^!])+?\"))!)?(\$?[1-9][0-9]{0,6})):(?![.*])';
-    //    Cell reference (with or without a sheet reference) ensuring absolute/relative
+    const CALCULATION_REGEXP_CELLREF_RELATIVE = '(?:' . self::SHEET_PREFIX . '(\$?\b[a-z]{1,3})(\$?\d{1,7})(?![\w.(])|' . self::CALCULATION_REGEXP_SKIP_QUOTED . ')';
+    const CALCULATION_REGEXP_COLUMN_RANGE = '(' . self::SHEET_PREFIX . '(\$?[a-z]{1,3})):(?![.*])';
+    const CALCULATION_REGEXP_ROW_RANGE = '(' . self::SHEET_PREFIX . '(\$?[1-9][0-9]{0,6})):(?![.*])';
     //    Cell ranges ensuring absolute/relative
     const CALCULATION_REGEXP_COLUMNRANGE_RELATIVE = '(\$?[a-z]{1,3}):(\$?[a-z]{1,3})';
     const CALCULATION_REGEXP_ROWRANGE_RELATIVE = '(\$?\d{1,7}):(\$?\d{1,7})';
     //    Defined Names: Named Range of cells, or Named Formulae
-    const CALCULATION_REGEXP_DEFINEDNAME = '((([^\s,!&%^\/\*\+<>=-]{0,255})|(\'(?:[^\']|\'[^!])+?\')|(\"(?:[^\"]|\"[^!])+?\"))!)?([_\p{L}][_\p{L}\p{N}\.]*)';
+    const CALCULATION_REGEXP_DEFINEDNAME = self::SHEET_PREFIX . '([_\p{L}][_\p{L}\p{N}\.]*)';
     // Structured Reference (Fully Qualified and Unqualified)
     const CALCULATION_REGEXP_STRUCTURED_REFERENCE = '([\p{L}_\\\][\p{L}\p{N}\._]+)?(\[(?:[^\d\]+-])?)';
     //    Error
@@ -1307,6 +1322,12 @@ class Calculation extends CalculationLocale
                 ++$index;
             } elseif ($opCharacter === '+' && !$expectingOperator) {            //    Positive (unary plus rather than binary operator plus) can be discarded?
                 ++$index; //    Drop the redundant plus symbol
+            } elseif (
+                $opCharacter === '@'
+                && !$expectingOperator
+                && preg_match('/' . self::QUOTED_SHEET . '!/uA', $formula, offset: $index + 1) === 1
+            ) {
+                ++$index;
             } elseif ((($opCharacter === '~') /*|| ($opCharacter === '∩') || ($opCharacter === '∪')*/) && (!$isOperandOrFunction)) {
                 //    We have to explicitly deny a tilde, union or intersect because they are legal
                 return $this->raiseFormulaError("Formula Error: Illegal character '~'"); //        on the stack but not in the input expression
@@ -1497,7 +1518,7 @@ class Calculation extends CalculationLocale
                             $rangeStartCellRef = $output[count($output) - 2]['value'] ?? '';
                         }
                         /** @var string $rangeStartCellRef */
-                        preg_match('/^' . self::CALCULATION_REGEXP_CELLREF . '$/miu', $rangeStartCellRef, $rangeStartMatches);
+                        preg_match(self::CELLREF_TOKEN, $rangeStartCellRef, $rangeStartMatches);
                         $startSheet = $rangeStartMatches[2] ?? null;
                         if ($matches[2] === '') {
                             if ($startSheet === null) {
@@ -2195,7 +2216,7 @@ class Calculation extends CalculationLocale
                 } else {
                     $this->executeNumericBinaryOperation($multiplier, $arg, '*', $stack);
                 }
-            } elseif (Preg::isMatch('/^' . self::CALCULATION_REGEXP_CELLREF . '$/i', StringHelper::convertToString($token ?? ''), $matches)) {
+            } elseif (Preg::isMatch(self::CELLREF_TOKEN, StringHelper::convertToString($token ?? ''), $matches)) {
                 $cellRef = null;
 
                 /* Phpstan says matches[8/9/10] is never set,
@@ -3153,13 +3174,18 @@ class Calculation extends CalculationLocale
             $this->debugLog->writeDebugLog('Evaluation Result for Named %s %s is %s', $definedNameType, $namedRange->getName(), $this->showTypeDetails($result));
         }
 
-        $y = $namedRange->getWorksheet()?->getTitle();
-        $x = $namedRange->getLocalOnly();
-        if ($x && $y !== null) {
-            $stack->push('Defined Name', $result, "'$y'!" . $namedRange->getName());
-        } else {
-            $stack->push('Defined Name', $result, $namedRange->getName());
+        $reference = $namedRange->getName();
+        if ($definedNameWorksheet !== null) {
+            // Keep the sheet and the adjusted address together for reference-taking
+            // functions, even when the defined name already included a sheet prefix.
+            if (!$namedRange->isFormula() && preg_match(Coordinate::FULL_REFERENCE_REGEX, substr($definedNameValue, 1), $matches)) {
+                $title = $matches['worksheet'] === '' ? $definedNameWorksheet->getTitle() : Worksheet::unApostrophizeTitle($matches['worksheet']);
+                $reference = self::qualifyReference($title, str_replace('$', '', $matches['localReference']));
+            } elseif ($namedRange->getLocalOnly()) {
+                $reference = self::qualifyReference($definedNameWorksheet->getTitle(), $reference);
+            }
         }
+        $stack->push('Defined Name', $result, $reference);
 
         return $result;
     }
