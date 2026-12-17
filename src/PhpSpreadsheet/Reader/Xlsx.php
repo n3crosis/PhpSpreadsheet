@@ -36,6 +36,7 @@ use PhpOffice\PhpSpreadsheet\Shared\Date;
 use PhpOffice\PhpSpreadsheet\Shared\Drawing;
 use PhpOffice\PhpSpreadsheet\Shared\File;
 use PhpOffice\PhpSpreadsheet\Shared\Font;
+use PhpOffice\PhpSpreadsheet\Shared\FormulaTokenScanner;
 use PhpOffice\PhpSpreadsheet\Shared\OLE;
 use PhpOffice\PhpSpreadsheet\Shared\StringHelper;
 use PhpOffice\PhpSpreadsheet\Shared\Xlsx\AgileEncryption;
@@ -484,9 +485,17 @@ class Xlsx extends BaseReader
         return isset($c, $c->v) ? (string) $c->v : null;
     }
 
+    /**
+     * Remove compatibility prefixes from function calls.
+     */
     public static function replacePrefixes(string $formula): string
     {
-        return str_replace(['_xlfn.', '_xlws.'], '', $formula);
+        return FormulaTokenScanner::map(
+            $formula,
+            static fn (string $name, string $space): string => ($space === '')
+                ? Preg::replace('/^(?>(?:_xlfn\.(?:_xlws\.)?|_xlws\.))(?=.)/', '', $name)
+                : ($name . $space)
+        );
     }
 
     protected function castToFormula(?SimpleXMLElement $c, string $r, string &$cellDataType, mixed &$value, mixed &$calculatedValue, string $castBaseType, bool $updateSharedCells = true): void

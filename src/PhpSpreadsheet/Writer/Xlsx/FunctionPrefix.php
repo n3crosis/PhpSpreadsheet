@@ -3,7 +3,7 @@
 namespace PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 
 use Composer\Pcre\Preg;
-use PhpOffice\PhpSpreadsheet\Calculation\Calculation;
+use PhpOffice\PhpSpreadsheet\Shared\FormulaTokenScanner;
 
 class FunctionPrefix
 {
@@ -203,13 +203,31 @@ class FunctionPrefix
      */
     public static function addFunctionPrefix(string $functionString): string
     {
-        $functionString = Preg::replaceCallback(
-            Calculation::CALCULATION_REGEXP_CELLREF_SPILL,
-            fn (array $matches) => 'ANCHORARRAY(' . substr((string) $matches[0], 0, -1) . ')',
-            $functionString
-        );
+        return self::rewriteFormula($functionString, false);
+    }
 
-        return self::addXlwsPrefix(self::addXlfnPrefix($functionString));
+    private static function rewriteFormula(string $formula, bool $convertAliases): string
+    {
+        return FormulaTokenScanner::map(
+            $formula,
+            static function (string $name, string $space) use ($convertAliases): string {
+                $rewritten = $convertAliases ? match (strtoupper($name)) {
+                    'CEILING.ODS' => 'CEILING.MATH',
+                    'FLOOR.ODS' => 'FLOOR.MATH',
+                    'CEILING.XCL' => 'CEILING',
+                    'FLOOR.XCL' => 'FLOOR',
+                    default => $name,
+                } : $name;
+                $call = $rewritten . '(';
+                // The public pattern can match substrings; require the complete token.
+                if (Preg::isMatch(self::XLFNREGEXP, $call, $matches) && $matches[0] === $call) {
+                    return substr(self::addXlwsPrefix(self::addXlfnPrefix($call)), 0, -1);
+                }
+
+                return ($rewritten !== $name) ? $rewritten : ($name . $space);
+            },
+            static fn (string $reference): string => '_xlfn.ANCHORARRAY(' . $reference . ')'
+        );
     }
 
     /**
@@ -218,18 +236,6 @@ class FunctionPrefix
      */
     public static function addFunctionPrefixStripEquals(string $functionString): string
     {
-        $functionString = Preg::replace(
-            [
-                '/\b(CEILING|FLOOR)[.]ODS\s*[(]/',
-                '/\b(CEILING|FLOOR)[.]XCL\s*[(]/',
-            ],
-            [
-                '$1.MATH(',
-                '$1(',
-            ],
-            $functionString
-        );
-
-        return self::addFunctionPrefix(substr($functionString, 1));
+        return self::rewriteFormula(substr($functionString, 1), true);
     }
 }
