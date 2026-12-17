@@ -2,6 +2,7 @@
 
 namespace PhpOffice\PhpSpreadsheet\Calculation\MathTrig;
 
+use Generator;
 use PhpOffice\PhpSpreadsheet\Calculation\Exception;
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
@@ -75,6 +76,41 @@ class Helpers
         }
 
         throw new Exception($except ?? ExcelError::NAN());
+    }
+
+    /**
+     * Flatten variadic arguments to arbitrary depth while recording whether each leaf
+     * came from a direct scalar argument (true) or from an array / cell reference (false).
+     *
+     * @param array<int|string, mixed> $args
+     *
+     * @return Generator<int, array{mixed, bool}>
+     */
+    public static function flattenArgsWithOrigin(array $args): Generator
+    {
+        foreach ($args as $key => $arg) {
+            if (is_array($arg)) {
+                yield from self::collectArrayLeaves($arg);
+            } else {
+                yield [$arg, Functions::isValue($key)];
+            }
+        }
+    }
+
+    /**
+     * @param array<mixed> $array
+     *
+     * @return Generator<int, array{mixed, bool}>
+     */
+    private static function collectArrayLeaves(array $array): Generator
+    {
+        foreach ($array as $item) {
+            if (is_array($item)) {
+                yield from self::collectArrayLeaves($item);
+            } else {
+                yield [$item, false];
+            }
+        }
     }
 
     /**

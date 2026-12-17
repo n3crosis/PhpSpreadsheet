@@ -15,19 +15,19 @@ class Hstack
     public static function hstack(mixed ...$inputData): array|string
     {
         $maxRow = 0;
-        foreach ($inputData as $matrix) {
-            if (!is_array($matrix)) {
-                $count = 1;
-            } else {
-                $count = count($matrix);
-            }
-            $maxRow = max($maxRow, $count);
-        }
-        /** @var mixed[] $inputData */
         foreach ($inputData as &$matrix) {
             if (!is_array($matrix)) {
                 $matrix = [$matrix];
+            } elseif ($matrix !== [] && !is_array(reset($matrix))) {
+                $matrix = [$matrix];
             }
+            $count = count($matrix);
+            $maxRow = max($maxRow, $count);
+        }
+        unset($matrix);
+        /** @var mixed[] $inputData */
+        foreach ($inputData as &$matrix) {
+            /** @var mixed[] $matrix */
             $rows = count($matrix);
             $reset = reset($matrix);
             $columns = is_array($reset) ? count($reset) : 1;
@@ -36,6 +36,7 @@ class Hstack
                 ++$rows;
             }
         }
+        unset($matrix);
 
         $transpose = array_map(null, ...$inputData); //* @phpstan-ignore argument.type (inputData is mixed not array)
         $returnMatrix = [];

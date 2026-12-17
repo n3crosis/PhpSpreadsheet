@@ -16,19 +16,28 @@ class Vstack
         $returnMatrix = [];
 
         $columns = 0;
+        /** @var list<mixed[]> $normalized */
+        $normalized = [];
         foreach ($inputData as $matrix) {
             if (!is_array($matrix)) {
+                $matrix = [[$matrix]];
                 $count = 1;
+            } elseif ($matrix === []) {
+                $count = 0;
             } else {
-                $count = count(reset($matrix)); //* @phpstan-ignore argument.type (reset can theoretically return mixed not array)
+                $firstRow = reset($matrix);
+                if (!is_array($firstRow)) {
+                    $matrix = [$matrix];
+                    $count = count($matrix[0]);
+                } else {
+                    $count = count($firstRow);
+                }
             }
+            $normalized[] = $matrix;
             $columns = max($columns, $count);
         }
 
-        foreach ($inputData as $matrix) {
-            if (!is_array($matrix)) {
-                $matrix = [$matrix];
-            }
+        foreach ($normalized as $matrix) {
             foreach ($matrix as $row) {
                 if (!is_array($row)) {
                     $row = [$row];

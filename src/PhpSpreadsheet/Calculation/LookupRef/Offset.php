@@ -4,6 +4,7 @@ namespace PhpOffice\PhpSpreadsheet\Calculation\LookupRef;
 
 use PhpOffice\PhpSpreadsheet\Calculation\Calculation;
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
+use PhpOffice\PhpSpreadsheet\Calculation\Information\ErrorValue;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
 use PhpOffice\PhpSpreadsheet\Cell\Cell;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
@@ -44,6 +45,35 @@ class Offset
      */
     public static function OFFSET(?string $cellAddress = null, $rows = 0, $columns = 0, $height = null, $width = null, ?Cell $cell = null): string|array
     {
+        $target = self::resolveTarget($cellAddress, $rows, $columns, $height, $width, $cell);
+        if (is_string($target)) {
+            return $target;
+        }
+
+        return self::extractRequiredCells($target[0], $target[1]);
+    }
+
+    public static function resolveReference(?string $cellAddress = null, mixed $rows = 0, mixed $columns = 0, mixed $height = null, mixed $width = null, ?Cell $cell = null): ?string
+    {
+        $target = self::resolveTarget($cellAddress, $rows, $columns, $height, $width, $cell);
+        if (is_string($target)) {
+            return null;
+        }
+
+        [$worksheet, $resolvedAddress] = $target;
+        if ($worksheet === null) {
+            return null;
+        }
+        if ($cell !== null && $worksheet !== $cell->getWorksheet()) {
+            return "'" . str_replace("'", "''", $worksheet->getTitle()) . "'!" . $resolvedAddress;
+        }
+
+        return $resolvedAddress;
+    }
+
+    /** @return array{?Worksheet, string}|string */
+    private static function resolveTarget(?string $cellAddress = null, mixed $rows = 0, mixed $columns = 0, mixed $height = null, mixed $width = null, ?Cell $cell = null): array|string
+    {
         /** @var int */
         $rows = Functions::flattenSingleValue($rows);
         /** @var int */
@@ -53,6 +83,9 @@ class Offset
         /** @var int */
         $width = Functions::flattenSingleValue($width);
 
+        if ($cellAddress !== null && ErrorValue::isError($cellAddress, true)) {
+            return $cellAddress;
+        }
         if ($cellAddress === null || $cellAddress === '') {
             return ExcelError::VALUE();
         }
@@ -66,6 +99,9 @@ class Offset
         }
 
         [$cellAddress, $worksheet] = self::extractWorksheet($cellAddress, $cell);
+        if ($worksheet === null) {
+            return ExcelError::REF();
+        }
 
         $startCell = $endCell = $cellAddress;
         if (strpos($cellAddress, ':')) {
@@ -96,7 +132,7 @@ class Offset
             $cellAddress .= ":{$endCellColumn}{$endCellRow}";
         }
 
-        return self::extractRequiredCells($worksheet, $cellAddress);
+        return [$worksheet, $cellAddress];
     }
 
     /** @return mixed[] */

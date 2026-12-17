@@ -74,6 +74,11 @@ return [
         null,
         null,
     ],
-    ['#VALUE!', 1, 'y', 3],
+    [3.0, 1, 'y', 3], // text in cell range is ignored in Excel (error if literal)
     [6, 1, '2', 3],
+    'all text in cell range' => [0.0, 'a', 'b'],
+    'booleans in cell range are ignored' => [5.0, 5, true, false],
+    'all booleans in cell range' => [0.0, true, false],
+    'negative times zero' => [0.0, -5, 0],
+    'error cell in range propagates' => ['#DIV/0!', 5, '=1/0', 2],
 ];

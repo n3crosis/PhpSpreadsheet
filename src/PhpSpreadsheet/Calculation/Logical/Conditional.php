@@ -138,6 +138,10 @@ class Conditional
     public static function IFERROR(mixed $testValue = '', mixed $errorpart = ''): mixed
     {
         if (is_array($testValue)) {
+            if (is_array($errorpart)) {
+                return self::evaluateArrayIfError($testValue, $errorpart, false);
+            }
+
             return self::evaluateArrayArgumentsSubset([self::class, __FUNCTION__], 1, $testValue, $errorpart);
         }
 
@@ -165,6 +169,10 @@ class Conditional
     public static function IFNA(mixed $testValue = '', mixed $napart = ''): mixed
     {
         if (is_array($testValue)) {
+            if (is_array($napart)) {
+                return self::evaluateArrayIfError($testValue, $napart, true);
+            }
+
             return self::evaluateArrayArgumentsSubset([self::class, __FUNCTION__], 1, $testValue, $napart);
         }
 
@@ -172,6 +180,103 @@ class Conditional
         $testValue = $testValue ?? 0; // this is how Excel handles empty cell
 
         return self::statementIf(ErrorValue::isNa($testValue), $napart, $testValue);
+    }
+
+    /**
+     * Broadcast array-valued IFERROR()/IFNA() element-by-element across both arguments.
+     *
+     * @param mixed[] $testValue
+     * @param mixed[] $fallback
+     *
+     * @return mixed[]
+     */
+    private static function evaluateArrayIfError(array $testValue, array $fallback, bool $naOnly): array
+    {
+        $is1d1 = self::isFlatArray($testValue);
+        $is1d2 = self::isFlatArray($fallback);
+        $m1 = self::normalizeTo2dArray($testValue, $is1d1);
+        $m2 = self::normalizeTo2dArray($fallback, $is1d2);
+        $r1 = count($m1);
+        $c1 = self::maxColumnCount($m1);
+        $r2 = count($m2);
+        $c2 = self::maxColumnCount($m2);
+        if ($r1 === 0 || $c1 === 0 || $r2 === 0 || $c2 === 0) {
+            return [];
+        }
+        $rows = max($r1, $r2);
+        $cols = max($c1, $c2);
+        $result = [];
+        for ($r = 0; $r < $rows; ++$r) {
+            $rowResult = [];
+            for ($c = 0; $c < $cols; ++$c) {
+                $elemVal = self::matrixElementAt($m1, $r1, $c1, $r, $c) ?? 0;
+                $isErr = $naOnly ? ErrorValue::isNa($elemVal) : ErrorValue::isError($elemVal);
+                if ($isErr) {
+                    $rowResult[$c] = self::matrixElementAt($m2, $r2, $c2, $r, $c) ?? '';
+                } else {
+                    $rowResult[$c] = $elemVal;
+                }
+            }
+            $result[$r] = $rowResult;
+        }
+
+        return ($is1d1 && $is1d2) ? $result[0] : $result;
+    }
+
+    /** @param mixed[] $value */
+    private static function isFlatArray(array $value): bool
+    {
+        foreach ($value as $item) {
+            if (is_array($item)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param mixed[] $value
+     *
+     * @return array<int, array<int, mixed>>
+     */
+    private static function normalizeTo2dArray(array $value, bool $isFlat): array
+    {
+        if ($value === []) {
+            return [];
+        }
+        if ($isFlat) {
+            return [array_values($value)];
+        }
+        $matrix = [];
+        foreach ($value as $row) {
+            $matrix[] = is_array($row) ? array_values($row) : [$row];
+        }
+
+        return $matrix;
+    }
+
+    /** @param array<int, array<int, mixed>> $matrix */
+    private static function maxColumnCount(array $matrix): int
+    {
+        $cols = 0;
+        foreach ($matrix as $row) {
+            $cols = max($cols, count($row));
+        }
+
+        return $cols;
+    }
+
+    /** @param array<int, array<int, mixed>> $matrix */
+    private static function matrixElementAt(array $matrix, int $rows, int $cols, int $r, int $c): mixed
+    {
+        $rowIdx = ($rows === 1) ? 0 : $r;
+        $colIdx = ($cols === 1) ? 0 : $c;
+        if (!array_key_exists($rowIdx, $matrix) || !array_key_exists($colIdx, $matrix[$rowIdx])) {
+            return ExcelError::NA();
+        }
+
+        return $matrix[$rowIdx][$colIdx];
     }
 
     /**

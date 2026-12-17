@@ -38,6 +38,8 @@ class ChooseRowsEtc
     {
         if (!is_array($input)) {
             $input = [[$input]];
+        } elseif ($input !== [] && !is_array(reset($input))) {
+            $input = [$input];
         }
         $retval = self::chooseRows(self::transpose($input), ...$args);
 
@@ -55,6 +57,8 @@ class ChooseRowsEtc
     {
         if (!is_array($input)) {
             $input = [[$input]];
+        } elseif ($input !== [] && !is_array(reset($input))) {
+            $input = [$input];
         }
         $inputArray = [[]]; // no row 0
         $numRows = 0;
@@ -87,13 +91,18 @@ class ChooseRowsEtc
      */
     private static function dropRows(array $array, mixed $offset): array|string
     {
+        $offset = Functions::flattenSingleValue($offset);
         if ($offset === null) {
             return $array;
         }
         if (!is_numeric($offset)) {
             return ExcelError::VALUE();
         }
-        $offset = (int) $offset;
+        $offsetFloat = (float) $offset;
+        if (!is_finite($offsetFloat) || $offsetFloat < (float) PHP_INT_MIN || $offsetFloat >= 9223372036854775808.0) {
+            return ExcelError::VALUE();
+        }
+        $offset = (int) $offsetFloat;
         $count = count($array);
         if (abs($offset) >= $count) {
             // In theory, this should be #CALC!, but Excel treats
@@ -121,6 +130,8 @@ class ChooseRowsEtc
     {
         if (!is_array($input)) {
             $input = [[$input]];
+        } elseif ($input !== [] && !is_array(reset($input))) {
+            $input = [$input];
         }
         $inputArray = []; // no row 0
         foreach ($input as $inputRow) {
@@ -146,13 +157,18 @@ class ChooseRowsEtc
      */
     private static function takeRows(array $array, mixed $offset): array|string
     {
+        $offset = Functions::flattenSingleValue($offset);
         if ($offset === null) {
             return $array;
         }
         if (!is_numeric($offset)) {
             return ExcelError::VALUE();
         }
-        $offset = (int) $offset;
+        $offsetFloat = (float) $offset;
+        if (!is_finite($offsetFloat) || $offsetFloat < (float) PHP_INT_MIN || $offsetFloat >= 9223372036854775808.0) {
+            return ExcelError::VALUE();
+        }
+        $offset = (int) $offsetFloat;
         if ($offset === 0) {
             // should be #CALC! - see above
             return ExcelError::VALUE();
@@ -179,6 +195,8 @@ class ChooseRowsEtc
     {
         if (!is_array($input)) {
             $input = [[$input]];
+        } elseif ($input !== [] && !is_array(reset($input))) {
+            $input = [$input];
         }
         if ($rows === null && $columns === null) {
             return $input;
@@ -211,7 +229,12 @@ class ChooseRowsEtc
     {
         if (!is_array($input)) {
             $input = [[$input]];
+        } elseif ($input !== [] && !is_array(reset($input))) {
+            $input = [$input];
         }
+        $rows = Functions::flattenSingleValue($rows);
+        $columns = Functions::flattenSingleValue($columns);
+        $pad = Functions::flattenSingleValue($pad);
         if ($rows === null && $columns === null) {
             return $input;
         }
@@ -220,7 +243,11 @@ class ChooseRowsEtc
         if (!is_numeric($rows)) {
             return ExcelError::VALUE();
         }
-        $rows = (int) $rows;
+        $rowsFloat = (float) $rows;
+        if (!is_finite($rowsFloat) || $rowsFloat < (float) PHP_INT_MIN || $rowsFloat >= 9223372036854775808.0) {
+            return ExcelError::VALUE();
+        }
+        $rows = (int) $rowsFloat;
         if ($rows < count($input)) {
             return ExcelError::VALUE();
         }
@@ -232,7 +259,11 @@ class ChooseRowsEtc
         if (!is_numeric($columns)) {
             return ExcelError::VALUE();
         }
-        $columns = (int) $columns;
+        $columnsFloat = (float) $columns;
+        if (!is_finite($columnsFloat) || $columnsFloat < (float) PHP_INT_MIN || $columnsFloat >= 9223372036854775808.0) {
+            return ExcelError::VALUE();
+        }
+        $columns = (int) $columnsFloat;
         if ($columns < $numCols) {
             return ExcelError::VALUE();
         }

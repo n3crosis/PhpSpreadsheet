@@ -42,8 +42,11 @@ class Sort extends LookupRefValidations
 
         /** @var mixed[][] */
         $sortArray = self::enumerateArrayKeys($sortArray);
+        if ($sortArray !== [] && !is_array($sortArray[0])) {
+            $sortArray = [$sortArray];
+        }
 
-        $byColumn = (bool) $byColumn;
+        $byColumn = (bool) Functions::flattenSingleValue($byColumn);
         $lookupIndexSize = $byColumn ? count($sortArray) : count($sortArray[0]);
 
         try {
@@ -104,15 +107,26 @@ class Sort extends LookupRefValidations
     {
         if (!is_array($sortArray)) {
             $sortArray = [[$sortArray]];
+        } elseif ($sortArray !== [] && !is_array(reset($sortArray))) {
+            $sortArray = [$sortArray];
         }
         $transpose = false;
         $args0 = $args[0] ?? null;
         if (is_array($args0) && count($args0) === 1) {
-            $args0 = reset($args0);
-            if (is_array($args0) && count($args0) > 1) {
+            $firstArg0 = reset($args0);
+            if (is_array($firstArg0) && count($firstArg0) > 1) {
                 $transpose = true;
                 $sortArray = Matrix::transpose($sortArray);
             }
+        } elseif (
+            is_array($args0)
+            && count($args0) > 1
+            && !is_array(reset($args0))
+            && count($sortArray) !== count($args0)
+            && XLookup::isHorizontalLookupArray($sortArray)
+        ) {
+            $transpose = true;
+            $sortArray = Matrix::transpose($sortArray);
         }
 
         $sortArray = self::enumerateArrayKeys($sortArray);
@@ -190,7 +204,7 @@ class Sort extends LookupRefValidations
 
     private static function validateSortOrder(mixed $sortOrder): int
     {
-        $sortOrder = self::validateInt($sortOrder);
+        $sortOrder = self::validateInt(Functions::flattenSingleValue($sortOrder));
         if (($sortOrder == self::ORDER_ASCENDING || $sortOrder === self::ORDER_DESCENDING) === false) {
             throw new Exception(ExcelError::VALUE());
         }

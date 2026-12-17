@@ -10,7 +10,29 @@ use UnhandledMatchError;
 
 class XLookup extends LookupBase
 {
+    private static bool $lastCallUsedIfNotFound = false;
+
+    /** @internal */
+    public static function wasLastCallIfNotFound(): bool
+    {
+        return self::$lastCallUsedIfNotFound;
+    }
+
     //use ArrayEnabled; // not yet supported
+
+    /** @internal */
+    public static function isHorizontalLookupArray(mixed $lookupArray): bool
+    {
+        if (!is_array($lookupArray) || $lookupArray === []) {
+            return false;
+        }
+        $first = reset($lookupArray);
+        if (is_array($first)) {
+            return count($lookupArray) === 1 && count($first) > 1;
+        }
+
+        return count($lookupArray) > 1;
+    }
 
     /**
      * XLOOKUP — PHP emulation of Excel's XLOOKUP function.
@@ -36,20 +58,119 @@ class XLookup extends LookupBase
         mixed $matchMode = 0,
         mixed $searchMode = 1
     ): mixed {
+        self::$lastCallUsedIfNotFound = false;
         if (is_array($lookupValue)) {
-            $lookupValue = Functions::flattenArray($lookupValue);
-            if (count($lookupValue) === 1) {
-                $lookupValue = reset($lookupValue);
+            $flatLookup = Functions::flattenArray($lookupValue);
+            if ($flatLookup === []) {
+                return ExcelError::NA();
             }
-        }
-        if (is_array($lookupValue)) {
-            $result = [];
-            foreach ($lookupValue as $value) {
-                $result[] = self::lookup($value, $lookupArray, $returnArray, $ifNotFound, $matchMode, $searchMode);
-            }
+            if (count($flatLookup) === 1) {
+                $lookupValue = reset($flatLookup);
+            } else {
+                $normalizedIfNotFound = is_array($ifNotFound) && count(Functions::flattenArray($ifNotFound)) === 1
+                    ? Functions::flattenSingleValue($ifNotFound)
+                    : $ifNotFound;
+                $firstRow = reset($lookupValue);
+                if (count($lookupValue) > 1 && is_array($firstRow)) {
+                    $hasMultiColRow = false;
+                    foreach ($lookupValue as $row) {
+                        if (is_array($row) && count($row) > 1) {
+                            $hasMultiColRow = true;
 
-            return $result;
+                            break;
+                        }
+                    }
+                    if ($hasMultiColRow) {
+                        $result = [];
+                        foreach ($lookupValue as $row) {
+                            $rowCells = is_array($row) ? $row : [$row];
+                            $rowResult = [];
+                            foreach ($rowCells as $value) {
+                                $matched = self::lookup($value, $lookupArray, $returnArray, $normalizedIfNotFound, $matchMode, $searchMode);
+                                $rowResult[] = is_array($matched) ? Functions::flattenSingleValue($matched) : $matched;
+                            }
+                            $result[] = $rowResult;
+                        }
+                        self::$lastCallUsedIfNotFound = false;
+
+                        return $result;
+                    }
+
+                    $entries = [];
+                    $maxWidth = 1;
+                    foreach ($lookupValue as $row) {
+                        $singleKey = is_array($row) ? reset($row) : $row;
+                        $matched = self::lookup($singleKey, $lookupArray, $returnArray, $normalizedIfNotFound, $matchMode, $searchMode);
+                        if (is_array($matched)) {
+                            $matched = array_values(Functions::flattenArray($matched));
+                            $maxWidth = max($maxWidth, count($matched));
+                        }
+                        $entries[] = $matched;
+                    }
+                    $result = [];
+                    foreach ($entries as $entry) {
+                        if (is_array($entry)) {
+                            $result[] = count($entry) < $maxWidth
+                                ? array_pad($entry, $maxWidth, ExcelError::NA())
+                                : $entry;
+                        } else {
+                            $result[] = array_fill(0, $maxWidth, $entry);
+                        }
+                    }
+                    self::$lastCallUsedIfNotFound = false;
+
+                    return $result;
+                }
+
+                $isHorizontalLookup = self::isHorizontalLookupArray($lookupArray);
+                $entries = [];
+                $hasArrayEntry = false;
+                $maxSliceLen = 1;
+                foreach ($flatLookup as $value) {
+                    $matched = self::lookup($value, $lookupArray, $returnArray, $normalizedIfNotFound, $matchMode, $searchMode);
+                    if (is_array($matched)) {
+                        $matched = array_values(Functions::flattenArray($matched));
+                        $hasArrayEntry = true;
+                        $maxSliceLen = max($maxSliceLen, count($matched));
+                    }
+                    $entries[] = $matched;
+                }
+                self::$lastCallUsedIfNotFound = false;
+                if (!$hasArrayEntry) {
+                    return $entries;
+                }
+                if ($isHorizontalLookup) {
+                    $result = [];
+                    for ($r = 0; $r < $maxSliceLen; ++$r) {
+                        $row = [];
+                        foreach ($entries as $entry) {
+                            if (is_array($entry)) {
+                                $row[] = array_key_exists($r, $entry) ? $entry[$r] : ExcelError::NA();
+                            } else {
+                                $row[] = $entry;
+                            }
+                        }
+                        $result[] = $row;
+                    }
+
+                    return $result;
+                }
+
+                $result = [];
+                foreach ($entries as $entry) {
+                    if (is_array($entry)) {
+                        $result[] = count($entry) < $maxSliceLen
+                            ? array_pad($entry, $maxSliceLen, ExcelError::NA())
+                            : $entry;
+                    } else {
+                        $result[] = array_fill(0, $maxSliceLen, $entry);
+                    }
+                }
+
+                return $result;
+            }
         }
+        $isHorizontalLookup = self::isHorizontalLookupArray($lookupArray);
         if (!is_array($lookupArray)) {
             $lookupArray = [$lookupArray];
         }
@@ -59,6 +180,17 @@ class XLookup extends LookupBase
         $lookupArray = Functions::flattenArray($lookupArray);
         if (count($returnArray) === 1) {
             $returnArray = Functions::flattenArray($returnArray);
+        } elseif ($isHorizontalLookup) {
+            $oldArray = Matrix::transpose($returnArray);
+            $returnArray = [];
+            foreach ($oldArray as $col) {
+                $newCol = Functions::flattenArray($col);
+                if (count($newCol) === 1) {
+                    $returnArray[] = reset($newCol);
+                } else {
+                    $returnArray[] = array_map(static fn (mixed $v): array => [$v], $newCol);
+                }
+            }
         } else {
             $oldArray = $returnArray;
             $returnArray = [];
@@ -73,6 +205,15 @@ class XLookup extends LookupBase
         /*if (is_array($lookupValue)) { // not yet supported by ArrayEnabled
             return self::evaluateArrayArgumentsIgnore([self::class, __FUNCTION__], 1, $lookupValue, $lookupArray, $returnArray, $ifNotFound, $matchMode, $searchMode);
         }*/
+
+        if (is_array($matchMode)) {
+            $flatMatch = Functions::flattenArray($matchMode);
+            $matchMode = (count($flatMatch) === 1) ? reset($flatMatch) : $matchMode;
+        }
+        if (is_array($searchMode)) {
+            $flatSearch = Functions::flattenArray($searchMode);
+            $searchMode = (count($flatSearch) === 1) ? reset($flatSearch) : $searchMode;
+        }
 
         try {
             self::validateLookupArray($lookupArray);
@@ -102,7 +243,99 @@ class XLookup extends LookupBase
             return ExcelError::VALUE();
         }
 
-        return ($index === null) ? $ifNotFound : $returnArray[$index];
+        if ($index === null) {
+            self::$lastCallUsedIfNotFound = true;
+
+            return $ifNotFound;
+        }
+
+        return $returnArray[$index];
+    }
+
+    /**
+     * Resolve the 0-based matched index for a scalar XLOOKUP call so Calculation
+     * can preserve cell/range reference origin on successful matches and distinguish
+     * a genuine no-match (`null`) from a validation/array error (`false`).
+     */
+    public static function resolveMatchedIndex(
+        mixed $lookupValue,
+        mixed $lookupArray,
+        mixed $returnArray,
+        mixed $matchMode = 0,
+        mixed $searchMode = 1
+    ): false|int|null {
+        if (is_array($lookupValue)) {
+            $lookupValue = Functions::flattenArray($lookupValue);
+            if (count($lookupValue) !== 1) {
+                return false;
+            }
+            $lookupValue = reset($lookupValue);
+        }
+        $isHorizontalLookup = self::isHorizontalLookupArray($lookupArray);
+        if (!is_array($lookupArray)) {
+            $lookupArray = [$lookupArray];
+        }
+        if (!is_array($returnArray)) {
+            $returnArray = [$returnArray];
+        }
+        $lookupArray = Functions::flattenArray($lookupArray);
+        if (count($returnArray) === 1) {
+            $returnArray = Functions::flattenArray($returnArray);
+        } elseif ($isHorizontalLookup) {
+            $oldArray = Matrix::transpose($returnArray);
+            $returnArray = [];
+            foreach ($oldArray as $col) {
+                $newCol = Functions::flattenArray($col);
+                if (count($newCol) === 1) {
+                    $returnArray[] = reset($newCol);
+                } else {
+                    $returnArray[] = array_map(static fn (mixed $v): array => [$v], $newCol);
+                }
+            }
+        } else {
+            $oldArray = $returnArray;
+            $returnArray = [];
+            foreach ($oldArray as $row) {
+                $newRow = Functions::flattenArray($row);
+                if (count($newRow) === 1) {
+                    $newRow = reset($newRow);
+                }
+                $returnArray[] = $newRow;
+            }
+        }
+
+        if (is_array($matchMode)) {
+            $flatMatch = Functions::flattenArray($matchMode);
+            $matchMode = (count($flatMatch) === 1) ? reset($flatMatch) : $matchMode;
+        }
+        if (is_array($searchMode)) {
+            $flatSearch = Functions::flattenArray($searchMode);
+            $searchMode = (count($flatSearch) === 1) ? reset($flatSearch) : $searchMode;
+        }
+
+        try {
+            self::validateLookupArray($lookupArray);
+            self::validateLookupArray($returnArray);
+            $matchMode = LookupRefValidations::validateInt($matchMode);
+            $searchMode = LookupRefValidations::validateInt($searchMode);
+        } catch (Exception) {
+            return false;
+        }
+
+        if (!in_array($matchMode, [0, -1, 1, 2], true) || count($lookupArray) !== count($returnArray)) {
+            return false;
+        }
+
+        try {
+            return match ($searchMode) {
+                1 => self::searchLinear($lookupValue, $lookupArray, $matchMode, false),
+                -1 => self::searchLinear($lookupValue, $lookupArray, $matchMode, true),
+                2 => self::searchBinary($lookupValue, $lookupArray, $matchMode, true),
+                -2 => self::searchBinary($lookupValue, $lookupArray, $matchMode, false),
+            };
+        } catch (UnhandledMatchError) {
+            return false;
+        }
     }
 
     // ---------------------------------------------------------------------------

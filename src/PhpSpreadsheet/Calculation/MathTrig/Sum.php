@@ -51,20 +51,24 @@ class Sum
     public static function sumErroringStrings(mixed ...$args): float|int|string|array
     {
         $returnValue = 0;
-        // Loop through the arguments
-        $aArgs = Functions::flattenArrayIndexed($args);
-        foreach ($aArgs as $k => $arg) {
-            // Is it a numeric value?
-            if (is_numeric($arg)) {
+        $includeRefBooleans = Functions::getCompatibilityMode() === Functions::COMPATIBILITY_OPENOFFICE;
+
+        foreach (Helpers::flattenArgsWithOrigin($args) as [$arg, $isLiteral]) {
+            if (is_string($arg) && ErrorValue::isError($arg, true)) {
+                return $arg;
+            }
+            if (is_int($arg) || is_float($arg)) {
                 $returnValue += $arg;
             } elseif (is_bool($arg)) {
-                $returnValue += (int) $arg;
-            } elseif (ErrorValue::isError($arg, true)) {
-                /** @var string $arg */
-                return $arg;
-            } elseif ($arg !== null && !Functions::isCellValue($k)) {
-                // ignore non-numerics from cell, but fail as literals (except null)
-                return ExcelError::VALUE();
+                if ($isLiteral || $includeRefBooleans) {
+                    $returnValue += (int) $arg;
+                }
+            } elseif ($isLiteral && is_string($arg)) {
+                if (is_numeric($arg)) {
+                    $returnValue += 0 + $arg;
+                } else {
+                    return ExcelError::VALUE();
+                }
             }
         }
 
