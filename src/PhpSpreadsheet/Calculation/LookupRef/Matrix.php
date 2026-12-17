@@ -4,6 +4,8 @@ namespace PhpOffice\PhpSpreadsheet\Calculation\LookupRef;
 
 use PhpOffice\PhpSpreadsheet\Calculation\ArrayEnabled;
 use PhpOffice\PhpSpreadsheet\Calculation\Exception;
+use PhpOffice\PhpSpreadsheet\Calculation\Functions;
+use PhpOffice\PhpSpreadsheet\Calculation\Information\ErrorValue;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
 
 class Matrix
@@ -84,12 +86,45 @@ class Matrix
      *         If an array of values is passed as the $rowNum and/or $columnNum arguments, then the returned result
      *            will also be an array with the same dimensions
      */
-    public static function index(mixed $matrix, mixed $rowNum = 0, mixed $columnNum = null): mixed
+    public static function index(mixed $matrix, mixed $rowNum = 0, mixed $columnNum = null, mixed $areaNum = null): mixed
     {
+        if (is_array($areaNum)) {
+            $flatArea = Functions::flattenArray($areaNum);
+            if (count($flatArea) === 1) {
+                $areaNum = reset($flatArea);
+            } else {
+                $base = self::index($matrix, $rowNum, $columnNum, null);
+
+                return self::applyAreaNumArray($base, $areaNum);
+            }
+        }
+
+        if ($areaNum !== null) {
+            $areaError = self::validateAreaNum($areaNum);
+            if ($areaError !== null) {
+                return $areaError;
+            }
+        }
+
+        if (is_array($columnNum) && count($columnNum) === 1) {
+            $firstColRow = reset($columnNum);
+            if (is_array($firstColRow) && count($firstColRow) === 1 && reset($firstColRow) === null) {
+                $columnNum = null;
+            }
+        }
+
         if (is_array($rowNum) || is_array($columnNum)) {
+            if ($columnNum === null && is_array($matrix) && $matrix !== []) {
+                $firstRow = reset($matrix);
+                if (is_array($firstRow) && count($firstRow) === 1) {
+                    $columnNum = 1;
+                }
+            }
+
             return self::evaluateArrayArgumentsSubsetFrom([self::class, __FUNCTION__], 1, $matrix, $rowNum, $columnNum);
         }
 
+        $columnOmitted = ($columnNum === null);
         $rowNum = $rowNum ?? 0;
         $columnNum = $columnNum ?? 0;
         if (is_scalar($matrix)) {
@@ -109,18 +144,23 @@ class Matrix
             return $e->getMessage();
         }
 
-        if (is_array($matrix) && count($matrix) === 1 && $rowNum > 1) {
+        if (is_array($matrix) && $matrix !== [] && !is_array(reset($matrix))) {
+            $matrix = [$matrix];
+        }
+
+        if ($columnOmitted && is_array($matrix) && count($matrix) === 1 && $rowNum >= 1) {
             $matrixKey = array_keys($matrix)[0];
-            if (is_array($matrix[$matrixKey])) {
-                $tempMatrix = [];
-                foreach ($matrix[$matrixKey] as $key => $value) {
-                    $tempMatrix[$key] = [$value];
+            if (is_array($matrix[$matrixKey]) && count($matrix[$matrixKey]) > 1) {
+                $colValues = array_values($matrix[$matrixKey]);
+                if ($rowNum > count($colValues)) {
+                    return ExcelError::REF();
                 }
-                $matrix = $tempMatrix;
+
+                return $colValues[$rowNum - 1];
             }
         }
 
-        if (!is_array($matrix) || ($rowNum > count($matrix))) {
+        if (!is_array($matrix) || $matrix === [] || ($rowNum > count($matrix))) {
             return ExcelError::REF();
         }
 
@@ -165,5 +205,110 @@ class Matrix
         }
 
         return $row;
+    }
+
+    private static function validateAreaNum(mixed $areaNum): ?string
+    {
+        if ($areaNum === null) {
+            return null;
+        }
+        if (is_bool($areaNum)) {
+            $areaNum = (int) $areaNum;
+        }
+        if (is_string($areaNum) && ErrorValue::isError($areaNum, true)) {
+            return $areaNum;
+        }
+        if (!is_numeric($areaNum)) {
+            return ExcelError::VALUE();
+        }
+        $floatArea = floor((float) $areaNum);
+        if (is_nan($floatArea) || $floatArea < 1.0) {
+            return ExcelError::VALUE();
+        }
+        if ($floatArea > 1.0) {
+            return ExcelError::REF();
+        }
+
+        return null;
+    }
+
+    /**
+     * Broadcast a multi-element area_num array against the base INDEX result without hitting
+     * ArrayArgumentProcessor's two-array limit.
+     *
+     * @param mixed[] $areaNum
+     *
+     * @return mixed[]
+     */
+    private static function applyAreaNumArray(mixed $base, array $areaNum): array
+    {
+        $normalize = static function (mixed $value): array {
+            if (!is_array($value) || $value === []) {
+                return ['scalar', $value, 1, 1];
+            }
+            $rows = array_values($value);
+            $hasArrayRow = false;
+            foreach ($rows as $row) {
+                if (is_array($row)) {
+                    $hasArrayRow = true;
+
+                    break;
+                }
+            }
+            if (!$hasArrayRow) {
+                return ['1d', $rows, 1, count($rows)];
+            }
+            $grid = [];
+            $maxCols = 0;
+            foreach ($rows as $row) {
+                if (is_array($row)) {
+                    $cols = array_values($row);
+                    $grid[] = $cols;
+                    $maxCols = max($maxCols, count($cols));
+                } else {
+                    $grid[] = [$row];
+                    $maxCols = max($maxCols, 1);
+                }
+            }
+
+            return ['2d', $grid, count($grid), $maxCols];
+        };
+        $elementAt = static function (array $norm, int $r, int $c): mixed {
+            [$kind, $data, $rowCount, $colCount] = $norm;
+            if ($kind === 'scalar') {
+                return $data;
+            }
+            if ($kind === '1d') {
+                /** @var array<int, mixed> $data */
+                $col = ($colCount === 1) ? 0 : $c;
+
+                return array_key_exists($col, $data) ? $data[$col] : ExcelError::NA();
+            }
+            /** @var array<int, mixed[]> $data */
+            $row = ($rowCount === 1) ? 0 : $r;
+            if (!array_key_exists($row, $data)) {
+                return ExcelError::NA();
+            }
+            $col = ($colCount === 1) ? 0 : $c;
+
+            return array_key_exists($col, $data[$row]) ? $data[$row][$col] : ExcelError::NA();
+        };
+
+        $baseNorm = $normalize($base);
+        $areaNorm = $normalize($areaNum);
+        $rows = max($baseNorm[2], $areaNorm[2]);
+        $cols = max($baseNorm[3], $areaNorm[3]);
+        $out = [];
+        for ($r = 0; $r < $rows; ++$r) {
+            $rowOut = [];
+            for ($c = 0; $c < $cols; ++$c) {
+                $areaVal = $elementAt($areaNorm, $r, $c);
+                $err = self::validateAreaNum($areaVal);
+                $rowOut[$c] = $err ?? $elementAt($baseNorm, $r, $c);
+            }
+            $out[$r] = $rowOut;
+        }
+
+        return ($baseNorm[0] !== '2d' && $areaNorm[0] !== '2d') ? $out[0] : $out;
     }
 }

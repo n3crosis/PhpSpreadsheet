@@ -288,4 +288,53 @@ class Extract
     {
         return ($matchMode === 0) ? 'mu' : 'miu';
     }
+
+    /**
+     * Determine whether a TEXTBEFORE/TEXTAFTER call produced a genuine runtime error
+     * (#N/A or #VALUE!) rather than extracting an error-shaped substring or returning a
+     * quoted error-shaped if_not_found value.
+     *
+     * @internal
+     */
+    public static function isBeforeAfterError(
+        mixed $text,
+        mixed $delimiter,
+        mixed $instance = 1,
+        mixed $matchMode = 0,
+        mixed $matchEnd = 0,
+        bool $ifNotFoundIsQuoted = false,
+        bool $textIsQuoted = false,
+        bool $delimiterIsQuoted = false
+    ): bool {
+        try {
+            $textStr = Helpers::extractString($text ?? '', !$textIsQuoted);
+            Helpers::extractString(Functions::flattenSingleValue($delimiter ?? ''), !$delimiterIsQuoted);
+        } catch (CalcExp) {
+            return true;
+        }
+
+        $instanceInt = (int) StringHelper::convertToString($instance);
+        $matchModeInt = (int) StringHelper::convertToString($matchMode);
+        $matchEndInt = (int) StringHelper::convertToString($matchEnd);
+
+        $flags = self::matchFlags($matchModeInt);
+        /** @var null|array<string>|string $delimiterArg */
+        $delimiterArg = $delimiter;
+        $delimPattern = self::buildDelimiter($delimiterArg);
+        if (preg_match('/' . $delimPattern . "/{$flags}", $textStr) === 0 && $matchEndInt === 0) {
+            return !$ifNotFoundIsQuoted;
+        }
+        $split = preg_split('/' . $delimPattern . "/{$flags}", $textStr, 0, PREG_SPLIT_NO_EMPTY | PREG_SPLIT_DELIM_CAPTURE);
+        if ($split === false) {
+            return true;
+        }
+        if ($instanceInt === 0 || abs($instanceInt) > StringHelper::countCharacters($textStr)) {
+            return true;
+        }
+        if ($matchEndInt === 0 && (abs($instanceInt) > floor(count($split) / 2))) {
+            return true;
+        }
+
+        return $matchEndInt !== 0 && (abs($instanceInt) - 1 > ceil(count($split) / 2));
+    }
 }

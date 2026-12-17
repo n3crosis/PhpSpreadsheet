@@ -52,6 +52,31 @@ class Weibull
             return 1 - exp(0 - ($value / $beta) ** $alpha);
         }
 
-        return ($alpha / $beta ** $alpha) * $value ** ($alpha - 1) * exp(0 - ($value / $beta) ** $alpha);
+        if ($value == 0.0) {
+            if ($alpha < 1.0) {
+                return ExcelError::NAN();
+            }
+            if ($alpha == 1.0) {
+                $result = 1.0 / $beta;
+
+                return is_finite($result) ? $result : ExcelError::NAN();
+            }
+
+            return 0.0;
+        }
+
+        $ratio = $value / $beta;
+        if ($ratio > 0.0 && is_finite($ratio)) {
+            $result = ($alpha / $beta) * ($ratio ** ($alpha - 1)) * exp(0 - ($ratio ** $alpha));
+            if (is_finite($result) && $result > 0.0) {
+                return $result;
+            }
+        }
+        $logRatio = log($value) - log($beta);
+        $logPow = $alpha * $logRatio;
+        $powTerm = $logPow > 709.78 ? INF : exp($logPow);
+        $result = exp(log($alpha) - log($beta) + ($alpha - 1.0) * $logRatio - $powTerm);
+
+        return is_finite($result) ? $result : ExcelError::NAN();
     }
 }

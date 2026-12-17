@@ -18,7 +18,12 @@ class LookupRefValidations
             throw new Exception(ExcelError::VALUE());
         }
 
-        return (int) floor((float) $value);
+        $floatVal = floor((float) $value);
+        if (!is_finite($floatVal) || $floatVal < (float) PHP_INT_MIN || $floatVal >= (float) PHP_INT_MAX) {
+            throw new Exception(ExcelError::VALUE());
+        }
+
+        return (int) $floatVal;
     }
 
     public static function validatePositiveInt(mixed $value, bool $allowZero = true): int

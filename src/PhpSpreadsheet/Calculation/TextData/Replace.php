@@ -40,8 +40,9 @@ class Replace
             $oldText = Helpers::extractString($oldText, true);
             $newText = Helpers::extractString($newText, true);
             $left = StringHelper::substring($oldText, 0, $start - 1);
-
-            $right = StringHelper::substring($oldText, $start + $chars - 1, null);
+            $oldLen = StringHelper::countCharacters($oldText);
+            $rightStart = ($chars >= $oldLen || ($start - 1) >= $oldLen) ? $oldLen : ($start + $chars - 1);
+            $right = StringHelper::substring($oldText, $rightStart, null);
         } catch (CalcExp $e) {
             return $e->getMessage();
         }

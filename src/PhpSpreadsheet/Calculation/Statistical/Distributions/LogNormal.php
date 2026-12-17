@@ -90,8 +90,15 @@ class LogNormal
             return StandardNormal::distribution((log($value) - $mean) / $stdDev, true);
         }
 
-        return (1 / (sqrt(2 * M_PI) * $stdDev * $value))
-            * exp(0 - ((log($value) - $mean) ** 2 / (2 * $stdDev ** 2)));
+        $z = (log($value) - $mean) / $stdDev;
+        $denom = sqrt(2 * M_PI) * $stdDev * $value;
+        if ($denom == 0.0 || !is_finite($denom)) {
+            return ExcelError::NAN();
+        }
+
+        $result = (1 / $denom) * exp(-0.5 * $z * $z);
+
+        return is_finite($result) ? $result : ExcelError::NAN();
     }
 
     /**
@@ -128,7 +135,7 @@ class LogNormal
             return $e->getMessage();
         }
 
-        if ($stdDev <= 0) {
+        if ($stdDev <= 0 || $probability <= 0.0 || $probability >= 1.0) {
             return ExcelError::NAN();
         }
         /** @var float $inverse */

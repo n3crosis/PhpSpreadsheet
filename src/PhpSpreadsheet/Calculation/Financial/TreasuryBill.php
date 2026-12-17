@@ -48,11 +48,16 @@ class TreasuryBill
             FinancialConstants::BASIS_DAYS_PER_YEAR_ACTUAL
         );
 
-        if ($daysBetweenSettlementAndMaturity > $daysPerYear || $daysBetweenSettlementAndMaturity < 0) {
+        if ($daysBetweenSettlementAndMaturity > $daysPerYear || $daysBetweenSettlementAndMaturity <= 0) {
             return ExcelError::NAN();
         }
 
-        return (365 * $discount) / (360 - $discount * $daysBetweenSettlementAndMaturity);
+        $denom = 360 - $discount * $daysBetweenSettlementAndMaturity;
+        if ($denom == 0.0) {
+            return ExcelError::DIV0();
+        }
+
+        return (365 * $discount) / $denom;
     }
 
     /**
@@ -93,7 +98,7 @@ class TreasuryBill
             FinancialConstants::BASIS_DAYS_PER_YEAR_ACTUAL
         );
 
-        if ($daysBetweenSettlementAndMaturity > $daysPerYear || $daysBetweenSettlementAndMaturity < 0) {
+        if ($daysBetweenSettlementAndMaturity > $daysPerYear || $daysBetweenSettlementAndMaturity <= 0) {
             return ExcelError::NAN();
         }
 
@@ -131,13 +136,17 @@ class TreasuryBill
             return $e->getMessage();
         }
 
+        if ($price <= 0.0) {
+            return ExcelError::NAN();
+        }
+
         $daysBetweenSettlementAndMaturity = $maturity - $settlement;
         $daysPerYear = Helpers::daysPerYear(
             Functions::scalar(DateTimeExcel\DateParts::year($maturity)),
             FinancialConstants::BASIS_DAYS_PER_YEAR_ACTUAL
         );
 
-        if ($daysBetweenSettlementAndMaturity > $daysPerYear || $daysBetweenSettlementAndMaturity < 0) {
+        if ($daysBetweenSettlementAndMaturity > $daysPerYear || $daysBetweenSettlementAndMaturity <= 0) {
             return ExcelError::NAN();
         }
 

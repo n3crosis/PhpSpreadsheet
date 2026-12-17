@@ -69,7 +69,12 @@ class Single
             return ExcelError::NAN();
         }
 
-        return (log($futureValue) - log($presentValue)) / log(1 + $rate);
+        $denom = log1p($rate);
+        if ($denom == 0.0) {
+            return ExcelError::DIV0();
+        }
+
+        return (log($futureValue) - log($presentValue)) / $denom;
     }
 
     /**

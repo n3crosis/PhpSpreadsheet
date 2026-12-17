@@ -62,6 +62,11 @@ class Interest
         }
 
         // Calculate
+        $payment = Payments::annuity($interestRate, $numberOfPeriods, $presentValue, $futureValue, $type);
+        if (is_string($payment)) {
+            return $payment;
+        }
+
         $interestAndPrincipal = new InterestAndPrincipal(
             $interestRate,
             $period,
@@ -175,6 +180,10 @@ class Interest
             return $e->getMessage();
         }
 
+        if ($numberOfPeriods <= 0.0) {
+            return ExcelError::NAN();
+        }
+
         $rate = $guess;
         // rest of code adapted from python/numpy
         $close = false;
@@ -195,16 +204,21 @@ class Interest
 
     private static function rateNextGuess(float $rate, float $numberOfPeriods, float $payment, float $presentValue, float $futureValue, int $type): string|float
     {
-        if ($rate == 0.0) {
+        $rateSquared = $rate * $rate;
+        if ($rate == 0.0 || $rateSquared == 0.0) {
             return ExcelError::NAN();
         }
-        $tt1 = ($rate + 1) ** $numberOfPeriods;
-        $tt2 = ($rate + 1) ** ($numberOfPeriods - 1);
+        $base = $rate + 1;
+        if ($base == 0.0 && $numberOfPeriods < 1.0) {
+            return ExcelError::NAN();
+        }
+        $tt1 = $base ** $numberOfPeriods;
+        $tt2 = $base ** ($numberOfPeriods - 1);
         $numerator = $futureValue + $tt1 * $presentValue + $payment * ($tt1 - 1) * ($rate * $type + 1) / $rate;
         $denominator = $numberOfPeriods * $tt2 * $presentValue - $payment * ($tt1 - 1)
-            * ($rate * $type + 1) / ($rate * $rate) + $numberOfPeriods
+            * ($rate * $type + 1) / $rateSquared + $numberOfPeriods
             * $payment * $tt2 * ($rate * $type + 1) / $rate + $payment * ($tt1 - 1) * $type / $rate;
-        if ($denominator == 0) {
+        if ($denominator == 0 || !is_finite($denominator)) {
             return ExcelError::NAN();
         }
 

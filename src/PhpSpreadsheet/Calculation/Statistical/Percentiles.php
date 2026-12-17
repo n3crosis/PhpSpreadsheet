@@ -88,6 +88,9 @@ class Percentiles
         } catch (Exception $e) {
             return $e->getMessage();
         }
+        if ($significance < 1) {
+            return ExcelError::NAN();
+        }
 
         /** @var array<float|int|numeric-string> */
         $valueSet = self::rankFilterValues($valueSet);
@@ -100,6 +103,9 @@ class Percentiles
         $valueAdjustor = $valueCount - 1;
         if (($value < $valueSet[0]) || ($value > $valueSet[$valueAdjustor])) {
             return ExcelError::NA();
+        }
+        if ($valueAdjustor === 0) {
+            return 1.0;
         }
 
         $pos = array_search($value, $valueSet);

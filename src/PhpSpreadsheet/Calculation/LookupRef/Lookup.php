@@ -4,6 +4,7 @@ namespace PhpOffice\PhpSpreadsheet\Calculation\LookupRef;
 
 use PhpOffice\PhpSpreadsheet\Calculation\ArrayEnabled;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
+use PhpOffice\PhpSpreadsheet\Shared\StringHelper;
 
 class Lookup
 {
@@ -25,11 +26,23 @@ class Lookup
             return self::evaluateArrayArgumentsSubset([self::class, __FUNCTION__], 1, $lookupValue, $lookupVector, $resultVector);
         }
 
-        if (!is_array($lookupVector)) {
+        if (!is_array($lookupVector) || $lookupVector === []) {
             return ExcelError::NA();
+        }
+        if (!is_array(reset($lookupVector))) {
+            $lookupVector = [$lookupVector];
         }
         /** @var mixed[][] $lookupVector */
         $hasResultVector = isset($resultVector);
+        if ($hasResultVector) {
+            if (!is_array($resultVector)) {
+                $resultVector = [[$resultVector]];
+            } elseif ($resultVector === []) {
+                return ExcelError::NA();
+            } elseif (!is_array(reset($resultVector))) {
+                $resultVector = [$resultVector];
+            }
+        }
         $lookupRows = self::rowCount($lookupVector);
         $lookupColumns = self::columnCount($lookupVector);
         // we correctly orient our results
@@ -65,12 +78,16 @@ class Lookup
     private static function verifyLookupValues(array $lookupVector, array $resultVector): array
     {
         foreach ($lookupVector as &$value) {
-            if (is_array($value)) {
+            if (is_array($value) && $value !== []) {
                 $k = array_keys($value);
                 $key1 = $key2 = array_shift($k);
-                /** @var int $key2 */
-                ++$key2;
-                /** @var int $key1 */
+                if (is_int($key2)) {
+                    ++$key2;
+                } else {
+                    $key2 = (string) $key2;
+                    StringHelper::stringIncrement($key2);
+                }
+                /** @var int|string $key1 */
                 $dataValue1 = $value[$key1];
             } else {
                 $key1 = 0;
@@ -119,9 +136,11 @@ class Lookup
     private static function columnCount(array $dataArray): int
     {
         $rowKeys = array_keys($dataArray);
-        /** @var int|string */
+        if ($rowKeys === []) {
+            return 0;
+        }
         $row = array_shift($rowKeys);
 
-        return count($dataArray[$row]);
+        return is_array($dataArray[$row]) ? count($dataArray[$row]) : 1;
     }
 }

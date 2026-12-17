@@ -19,20 +19,20 @@ class ComplexFunctions
      * Excel Function:
      *        IMABS(complexNumber)
      *
-     * @param array<mixed>|string $complexNumber the complex number for which you want the absolute value
+     * @param null|array<mixed>|string $complexNumber the complex number for which you want the absolute value
      *                      Or can be an array of values
      *
      * @return array<mixed>|float|string         If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMABS(array|string $complexNumber): array|float|string
+    public static function IMABS(null|array|string $complexNumber): array|float|string
     {
         if (is_array($complexNumber)) {
             return self::evaluateSingleArgumentArray([self::class, __FUNCTION__], $complexNumber);
         }
 
         try {
-            $complex = new ComplexObject($complexNumber);
+            $complex = new ComplexObject($complexNumber ?? '0');
         } catch (ComplexException) {
             return ExcelError::NAN();
         }
@@ -49,20 +49,20 @@ class ComplexFunctions
      * Excel Function:
      *        IMARGUMENT(complexNumber)
      *
-     * @param array<mixed>|string $complexNumber the complex number for which you want the argument theta
+     * @param null|array<mixed>|string $complexNumber the complex number for which you want the argument theta
      *                      Or can be an array of values
      *
      * @return array<mixed>|float|string If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMARGUMENT(array|string $complexNumber): array|float|string
+    public static function IMARGUMENT(null|array|string $complexNumber): array|float|string
     {
         if (is_array($complexNumber)) {
             return self::evaluateSingleArgumentArray([self::class, __FUNCTION__], $complexNumber);
         }
 
         try {
-            $complex = new ComplexObject($complexNumber);
+            $complex = new ComplexObject($complexNumber ?? '0');
         } catch (ComplexException) {
             return ExcelError::NAN();
         }
@@ -82,20 +82,20 @@ class ComplexFunctions
      * Excel Function:
      *        IMCONJUGATE(complexNumber)
      *
-     * @param array<mixed>|string $complexNumber the complex number for which you want the conjugate
+     * @param null|array<mixed>|string $complexNumber the complex number for which you want the conjugate
      *                      Or can be an array of values
      *
      * @return array<mixed>|string If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMCONJUGATE(array|string $complexNumber): array|string
+    public static function IMCONJUGATE(null|array|string $complexNumber): array|string
     {
         if (is_array($complexNumber)) {
             return self::evaluateSingleArgumentArray([self::class, __FUNCTION__], $complexNumber);
         }
 
         try {
-            $complex = new ComplexObject($complexNumber);
+            $complex = new ComplexObject($complexNumber ?? '0');
         } catch (ComplexException) {
             return ExcelError::NAN();
         }
@@ -111,20 +111,20 @@ class ComplexFunctions
      * Excel Function:
      *        IMCOS(complexNumber)
      *
-     * @param array<mixed>|string $complexNumber the complex number for which you want the cosine
+     * @param null|array<mixed>|string $complexNumber the complex number for which you want the cosine
      *                      Or can be an array of values
      *
      * @return array<mixed>|string If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMCOS(array|string $complexNumber): array|string
+    public static function IMCOS(null|array|string $complexNumber): array|string
     {
         if (is_array($complexNumber)) {
             return self::evaluateSingleArgumentArray([self::class, __FUNCTION__], $complexNumber);
         }
 
         try {
-            $complex = new ComplexObject($complexNumber);
+            $complex = new ComplexObject($complexNumber ?? '0');
         } catch (ComplexException) {
             return ExcelError::NAN();
         }
@@ -140,20 +140,20 @@ class ComplexFunctions
      * Excel Function:
      *        IMCOSH(complexNumber)
      *
-     * @param array<mixed>|string $complexNumber the complex number for which you want the hyperbolic cosine
+     * @param null|array<mixed>|string $complexNumber the complex number for which you want the hyperbolic cosine
      *                      Or can be an array of values
      *
      * @return array<mixed>|string If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMCOSH(array|string $complexNumber): array|string
+    public static function IMCOSH(null|array|string $complexNumber): array|string
     {
         if (is_array($complexNumber)) {
             return self::evaluateSingleArgumentArray([self::class, __FUNCTION__], $complexNumber);
         }
 
         try {
-            $complex = new ComplexObject($complexNumber);
+            $complex = new ComplexObject($complexNumber ?? '0');
         } catch (ComplexException) {
             return ExcelError::NAN();
         }
@@ -169,20 +169,20 @@ class ComplexFunctions
      * Excel Function:
      *        IMCOT(complexNumber)
      *
-     * @param array<mixed>|string $complexNumber the complex number for which you want the cotangent
+     * @param null|array<mixed>|string $complexNumber the complex number for which you want the cotangent
      *                      Or can be an array of values
      *
      * @return array<mixed>|string If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMCOT(array|string $complexNumber): array|string
+    public static function IMCOT(null|array|string $complexNumber): array|string
     {
         if (is_array($complexNumber)) {
             return self::evaluateSingleArgumentArray([self::class, __FUNCTION__], $complexNumber);
         }
 
         try {
-            $complex = new ComplexObject($complexNumber);
+            $complex = new ComplexObject($complexNumber ?? '0');
         } catch (ComplexException) {
             return ExcelError::NAN();
         }
@@ -198,20 +198,20 @@ class ComplexFunctions
      * Excel Function:
      *        IMCSC(complexNumber)
      *
-     * @param array<mixed>|string $complexNumber the complex number for which you want the cosecant
+     * @param null|array<mixed>|string $complexNumber the complex number for which you want the cosecant
      *                      Or can be an array of values
      *
      * @return array<mixed>|string If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMCSC(array|string $complexNumber): array|string
+    public static function IMCSC(null|array|string $complexNumber): array|string
     {
         if (is_array($complexNumber)) {
             return self::evaluateSingleArgumentArray([self::class, __FUNCTION__], $complexNumber);
         }
 
         try {
-            $complex = new ComplexObject($complexNumber);
+            $complex = new ComplexObject($complexNumber ?? '0');
         } catch (ComplexException) {
             return ExcelError::NAN();
         }
@@ -227,20 +227,20 @@ class ComplexFunctions
      * Excel Function:
      *        IMCSCH(complexNumber)
      *
-     * @param array<mixed>|string $complexNumber the complex number for which you want the hyperbolic cosecant
+     * @param null|array<mixed>|string $complexNumber the complex number for which you want the hyperbolic cosecant
      *                      Or can be an array of values
      *
      * @return array<mixed>|string If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMCSCH(array|string $complexNumber): array|string
+    public static function IMCSCH(null|array|string $complexNumber): array|string
     {
         if (is_array($complexNumber)) {
             return self::evaluateSingleArgumentArray([self::class, __FUNCTION__], $complexNumber);
         }
 
         try {
-            $complex = new ComplexObject($complexNumber);
+            $complex = new ComplexObject($complexNumber ?? '0');
         } catch (ComplexException) {
             return ExcelError::NAN();
         }
@@ -256,20 +256,20 @@ class ComplexFunctions
      * Excel Function:
      *        IMSIN(complexNumber)
      *
-     * @param array<mixed>|string $complexNumber the complex number for which you want the sine
+     * @param null|array<mixed>|string $complexNumber the complex number for which you want the sine
      *                      Or can be an array of values
      *
      * @return array<mixed>|string If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMSIN(array|string $complexNumber): array|string
+    public static function IMSIN(null|array|string $complexNumber): array|string
     {
         if (is_array($complexNumber)) {
             return self::evaluateSingleArgumentArray([self::class, __FUNCTION__], $complexNumber);
         }
 
         try {
-            $complex = new ComplexObject($complexNumber);
+            $complex = new ComplexObject($complexNumber ?? '0');
         } catch (ComplexException) {
             return ExcelError::NAN();
         }
@@ -285,20 +285,20 @@ class ComplexFunctions
      * Excel Function:
      *        IMSINH(complexNumber)
      *
-     * @param array<mixed>|string $complexNumber the complex number for which you want the hyperbolic sine
+     * @param null|array<mixed>|string $complexNumber the complex number for which you want the hyperbolic sine
      *                      Or can be an array of values
      *
      * @return array<mixed>|string If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMSINH(array|string $complexNumber): array|string
+    public static function IMSINH(null|array|string $complexNumber): array|string
     {
         if (is_array($complexNumber)) {
             return self::evaluateSingleArgumentArray([self::class, __FUNCTION__], $complexNumber);
         }
 
         try {
-            $complex = new ComplexObject($complexNumber);
+            $complex = new ComplexObject($complexNumber ?? '0');
         } catch (ComplexException) {
             return ExcelError::NAN();
         }
@@ -314,20 +314,20 @@ class ComplexFunctions
      * Excel Function:
      *        IMSEC(complexNumber)
      *
-     * @param array<mixed>|string $complexNumber the complex number for which you want the secant
+     * @param null|array<mixed>|string $complexNumber the complex number for which you want the secant
      *                      Or can be an array of values
      *
      * @return array<mixed>|string If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMSEC(array|string $complexNumber): array|string
+    public static function IMSEC(null|array|string $complexNumber): array|string
     {
         if (is_array($complexNumber)) {
             return self::evaluateSingleArgumentArray([self::class, __FUNCTION__], $complexNumber);
         }
 
         try {
-            $complex = new ComplexObject($complexNumber);
+            $complex = new ComplexObject($complexNumber ?? '0');
         } catch (ComplexException) {
             return ExcelError::NAN();
         }
@@ -343,20 +343,20 @@ class ComplexFunctions
      * Excel Function:
      *        IMSECH(complexNumber)
      *
-     * @param array<mixed>|string $complexNumber the complex number for which you want the hyperbolic secant
+     * @param null|array<mixed>|string $complexNumber the complex number for which you want the hyperbolic secant
      *                      Or can be an array of values
      *
      * @return array<mixed>|string If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMSECH(array|string $complexNumber): array|string
+    public static function IMSECH(null|array|string $complexNumber): array|string
     {
         if (is_array($complexNumber)) {
             return self::evaluateSingleArgumentArray([self::class, __FUNCTION__], $complexNumber);
         }
 
         try {
-            $complex = new ComplexObject($complexNumber);
+            $complex = new ComplexObject($complexNumber ?? '0');
         } catch (ComplexException) {
             return ExcelError::NAN();
         }
@@ -372,20 +372,20 @@ class ComplexFunctions
      * Excel Function:
      *        IMTAN(complexNumber)
      *
-     * @param array<mixed>|string $complexNumber the complex number for which you want the tangent
+     * @param null|array<mixed>|string $complexNumber the complex number for which you want the tangent
      *                      Or can be an array of values
      *
      * @return array<mixed>|string If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMTAN(array|string $complexNumber): array|string
+    public static function IMTAN(null|array|string $complexNumber): array|string
     {
         if (is_array($complexNumber)) {
             return self::evaluateSingleArgumentArray([self::class, __FUNCTION__], $complexNumber);
         }
 
         try {
-            $complex = new ComplexObject($complexNumber);
+            $complex = new ComplexObject($complexNumber ?? '0');
         } catch (ComplexException) {
             return ExcelError::NAN();
         }
@@ -401,20 +401,20 @@ class ComplexFunctions
      * Excel Function:
      *        IMSQRT(complexNumber)
      *
-     * @param array<mixed>|string $complexNumber the complex number for which you want the square root
+     * @param null|array<mixed>|string $complexNumber the complex number for which you want the square root
      *                      Or can be an array of values
      *
      * @return array<mixed>|string If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMSQRT(array|string $complexNumber): array|string
+    public static function IMSQRT(null|array|string $complexNumber): array|string
     {
         if (is_array($complexNumber)) {
             return self::evaluateSingleArgumentArray([self::class, __FUNCTION__], $complexNumber);
         }
 
         try {
-            $complex = new ComplexObject($complexNumber);
+            $complex = new ComplexObject($complexNumber ?? '0');
         } catch (ComplexException) {
             return ExcelError::NAN();
         }
@@ -435,20 +435,20 @@ class ComplexFunctions
      * Excel Function:
      *        IMLN(complexNumber)
      *
-     * @param array<mixed>|string $complexNumber the complex number for which you want the natural logarithm
+     * @param null|array<mixed>|string $complexNumber the complex number for which you want the natural logarithm
      *                      Or can be an array of values
      *
      * @return array<mixed>|string If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMLN(array|string $complexNumber): array|string
+    public static function IMLN(null|array|string $complexNumber): array|string
     {
         if (is_array($complexNumber)) {
             return self::evaluateSingleArgumentArray([self::class, __FUNCTION__], $complexNumber);
         }
 
         try {
-            $complex = new ComplexObject($complexNumber);
+            $complex = new ComplexObject($complexNumber ?? '0');
         } catch (ComplexException) {
             return ExcelError::NAN();
         }
@@ -468,20 +468,20 @@ class ComplexFunctions
      * Excel Function:
      *        IMLOG10(complexNumber)
      *
-     * @param array<mixed>|string $complexNumber the complex number for which you want the common logarithm
+     * @param null|array<mixed>|string $complexNumber the complex number for which you want the common logarithm
      *                      Or can be an array of values
      *
      * @return array<mixed>|string If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMLOG10(array|string $complexNumber): array|string
+    public static function IMLOG10(null|array|string $complexNumber): array|string
     {
         if (is_array($complexNumber)) {
             return self::evaluateSingleArgumentArray([self::class, __FUNCTION__], $complexNumber);
         }
 
         try {
-            $complex = new ComplexObject($complexNumber);
+            $complex = new ComplexObject($complexNumber ?? '0');
         } catch (ComplexException) {
             return ExcelError::NAN();
         }
@@ -501,20 +501,20 @@ class ComplexFunctions
      * Excel Function:
      *        IMLOG2(complexNumber)
      *
-     * @param array<mixed>|string $complexNumber the complex number for which you want the base-2 logarithm
+     * @param null|array<mixed>|string $complexNumber the complex number for which you want the base-2 logarithm
      *                      Or can be an array of values
      *
      * @return array<mixed>|string If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMLOG2(array|string $complexNumber): array|string
+    public static function IMLOG2(null|array|string $complexNumber): array|string
     {
         if (is_array($complexNumber)) {
             return self::evaluateSingleArgumentArray([self::class, __FUNCTION__], $complexNumber);
         }
 
         try {
-            $complex = new ComplexObject($complexNumber);
+            $complex = new ComplexObject($complexNumber ?? '0');
         } catch (ComplexException) {
             return ExcelError::NAN();
         }
@@ -534,20 +534,20 @@ class ComplexFunctions
      * Excel Function:
      *        IMEXP(complexNumber)
      *
-     * @param array<mixed>|string $complexNumber the complex number for which you want the exponential
+     * @param null|array<mixed>|string $complexNumber the complex number for which you want the exponential
      *                      Or can be an array of values
      *
      * @return array<mixed>|string If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMEXP(array|string $complexNumber): array|string
+    public static function IMEXP(null|array|string $complexNumber): array|string
     {
         if (is_array($complexNumber)) {
             return self::evaluateSingleArgumentArray([self::class, __FUNCTION__], $complexNumber);
         }
 
         try {
-            $complex = new ComplexObject($complexNumber);
+            $complex = new ComplexObject($complexNumber ?? '0');
         } catch (ComplexException) {
             return ExcelError::NAN();
         }
@@ -563,30 +563,35 @@ class ComplexFunctions
      * Excel Function:
      *        IMPOWER(complexNumber,realNumber)
      *
-     * @param array<mixed>|string $complexNumber the complex number you want to raise to a power
+     * @param null|array<mixed>|string $complexNumber the complex number you want to raise to a power
      *                      Or can be an array of values
-     * @param array<mixed>|float|int|string $realNumber the power to which you want to raise the complex number
+     * @param null|array<mixed>|float|int|string $realNumber the power to which you want to raise the complex number
      *                      Or can be an array of values
      *
      * @return array<mixed>|string If an array of numbers is passed as an argument, then the returned result will also be an array
      *            with the same dimensions
      */
-    public static function IMPOWER(array|string $complexNumber, array|float|int|string $realNumber): array|string
+    public static function IMPOWER(null|array|string $complexNumber, null|array|float|int|string $realNumber): array|string
     {
         if (is_array($complexNumber) || is_array($realNumber)) {
             return self::evaluateArrayArguments([self::class, __FUNCTION__], $complexNumber, $realNumber);
         }
 
         try {
-            $complex = new ComplexObject($complexNumber);
+            $complex = new ComplexObject($complexNumber ?? '0');
         } catch (ComplexException) {
             return ExcelError::NAN();
         }
 
+        $realNumber ??= 0;
         if (!is_numeric($realNumber)) {
             return ExcelError::VALUE();
         }
+        $exponent = (float) $realNumber;
+        if ($complex->getReal() == 0.0 && $complex->getImaginary() == 0.0 && $exponent <= 0.0) {
+            return ExcelError::NAN();
+        }
 
-        return (string) $complex->pow((float) $realNumber);
+        return (string) $complex->pow($exponent);
     }
 }

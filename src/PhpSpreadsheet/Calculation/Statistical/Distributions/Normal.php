@@ -48,7 +48,7 @@ class Normal
             return $e->getMessage();
         }
 
-        if ($stdDev < 0) {
+        if ($stdDev <= 0) {
             return ExcelError::NAN();
         }
 
@@ -56,7 +56,13 @@ class Normal
             return 0.5 * (1 + Engineering\Erf::erfValue(($value - $mean) / ($stdDev * sqrt(2))));
         }
 
-        return (1 / (self::SQRT2PI * $stdDev)) * exp(0 - (($value - $mean) ** 2 / (2 * ($stdDev * $stdDev))));
+        $z = ($value - $mean) / $stdDev;
+        $exponent = exp(-0.5 * $z * $z);
+        if ($exponent == 0.0) {
+            return 0.0;
+        }
+
+        return $exponent / (self::SQRT2PI * $stdDev);
     }
 
     /**
@@ -89,7 +95,7 @@ class Normal
             return $e->getMessage();
         }
 
-        if ($stdDev < 0) {
+        if ($stdDev <= 0 || $probability <= 0.0 || $probability >= 1.0) {
             return ExcelError::NAN();
         }
 

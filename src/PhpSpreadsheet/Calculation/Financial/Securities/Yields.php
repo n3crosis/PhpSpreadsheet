@@ -7,6 +7,7 @@ use PhpOffice\PhpSpreadsheet\Calculation\Exception;
 use PhpOffice\PhpSpreadsheet\Calculation\Financial\Constants as FinancialConstants;
 use PhpOffice\PhpSpreadsheet\Calculation\Financial\Helpers;
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
+use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
 use PhpOffice\PhpSpreadsheet\Shared\StringHelper;
 
 class Yields
@@ -56,6 +57,10 @@ class Yields
             return $e->getMessage();
         }
 
+        if ($price <= 0.0) {
+            return ExcelError::NAN();
+        }
+
         $daysPerYear = Helpers::daysPerYear(Functions::scalar(DateTimeExcel\DateParts::year($settlement)), $basis);
         if (!is_numeric($daysPerYear)) {
             return $daysPerYear;
@@ -66,6 +71,9 @@ class Yields
             return StringHelper::convertToString($daysBetweenSettlementAndMaturity);
         }
         $daysBetweenSettlementAndMaturity *= $daysPerYear;
+        if ($daysBetweenSettlementAndMaturity <= 0.0) {
+            return ExcelError::DIV0();
+        }
 
         return (($redemption - $price) / $price) * ($daysPerYear / $daysBetweenSettlementAndMaturity);
     }
@@ -119,6 +127,10 @@ class Yields
             return $e->getMessage();
         }
 
+        if ($price <= 0.0) {
+            return ExcelError::NAN();
+        }
+
         $daysPerYear = Helpers::daysPerYear(Functions::scalar(DateTimeExcel\DateParts::year($settlement)), $basis);
         if (!is_numeric($daysPerYear)) {
             return $daysPerYear;
@@ -141,10 +153,12 @@ class Yields
             return StringHelper::convertToString($daysBetweenSettlementAndMaturity);
         }
         $daysBetweenSettlementAndMaturity *= $daysPerYear;
+        $pricePlusAccrued = ($price / 100) + (($daysBetweenIssueAndSettlement / $daysPerYear) * $rate);
+        if ($daysBetweenSettlementAndMaturity <= 0.0 || $pricePlusAccrued == 0.0) {
+            return ExcelError::DIV0();
+        }
 
-        return ((1 + (($daysBetweenIssueAndMaturity / $daysPerYear) * $rate)
-                    - (($price / 100) + (($daysBetweenIssueAndSettlement / $daysPerYear) * $rate)))
-                / (($price / 100) + (($daysBetweenIssueAndSettlement / $daysPerYear) * $rate)))
+        return ((1 + (($daysBetweenIssueAndMaturity / $daysPerYear) * $rate) - $pricePlusAccrued) / $pricePlusAccrued)
             * ($daysPerYear / $daysBetweenSettlementAndMaturity);
     }
 }

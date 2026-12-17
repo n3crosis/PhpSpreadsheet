@@ -46,10 +46,38 @@ class Payments
             return $e->getMessage();
         }
 
+        if ($numberOfPeriods === 0) {
+            return ExcelError::DIV0();
+        }
+
         // Calculate
         if ($interestRate != 0.0) {
-            return (-$futureValue - $presentValue * (1 + $interestRate) ** $numberOfPeriods)
-                / (1 + $interestRate * $type) / (((1 + $interestRate) ** $numberOfPeriods - 1) / $interestRate);
+            if ($interestRate == -1.0 && $numberOfPeriods < 0) {
+                return ExcelError::DIV0();
+            }
+            if ($interestRate > -1.0) {
+                $exponent = $numberOfPeriods * log1p($interestRate);
+                $growthMinusOne = expm1($exponent);
+                if ($growthMinusOne == 0.0) {
+                    return (-$presentValue - $futureValue) / $numberOfPeriods;
+                }
+                $denominator = (1 + $interestRate * $type) * ($growthMinusOne / $interestRate);
+                if ($denominator == 0.0) {
+                    return ExcelError::DIV0();
+                }
+
+                $numerator = abs($growthMinusOne) < 0.5
+                    ? ((-$futureValue - $presentValue) - $presentValue * $growthMinusOne)
+                    : (-$futureValue - $presentValue * exp($exponent));
+
+                return $numerator / $denominator;
+            }
+            $denominator = (1 + $interestRate * $type) * (((1 + $interestRate) ** $numberOfPeriods - 1) / $interestRate);
+            if ($denominator == 0.0) {
+                return ExcelError::DIV0();
+            }
+
+            return (-$futureValue - $presentValue * (1 + $interestRate) ** $numberOfPeriods) / $denominator;
         }
 
         return (-$presentValue - $futureValue) / $numberOfPeriods;
@@ -102,6 +130,11 @@ class Payments
         }
 
         // Calculate
+        $payment = self::annuity($interestRate, $numberOfPeriods, $presentValue, $futureValue, $type);
+        if (is_string($payment)) {
+            return $payment;
+        }
+
         $interestAndPrincipal = new InterestAndPrincipal(
             $interestRate,
             $period,

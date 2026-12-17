@@ -5,6 +5,7 @@ namespace PhpOffice\PhpSpreadsheet\Calculation\Statistical;
 use PhpOffice\PhpSpreadsheet\Calculation\ArrayEnabled;
 use PhpOffice\PhpSpreadsheet\Calculation\Exception;
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
+use PhpOffice\PhpSpreadsheet\Calculation\Information\ErrorValue;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
 use PhpOffice\PhpSpreadsheet\Shared\Trend\Trend;
 
@@ -91,7 +92,7 @@ class Trends
 
         $bestFitLinear = Trend::calculate(Trend::TREND_LINEAR, $yValues, $xValues);
 
-        return $bestFitLinear->getCorrelation();
+        return ($bestFitLinear->getError() || $bestFitLinear->hasCorrelationError()) ? ExcelError::DIV0() : $bestFitLinear->getCorrelation();
     }
 
     /**
@@ -146,7 +147,7 @@ class Trends
 
         $bestFitLinear = Trend::calculate(Trend::TREND_LINEAR, $yValues, $xValues);
 
-        return $bestFitLinear->getValueOfYForX($xValue);
+        return $bestFitLinear->getError() ? ExcelError::DIV0() : $bestFitLinear->getValueOfYForX($xValue);
     }
 
     /**
@@ -159,16 +160,24 @@ class Trends
      * @param mixed $newValues Values of X for which we want to find Y
      * @param mixed $const A logical (boolean) value specifying whether to force the intersect to equal 0 or not
      *
-     * @return array<int, array<int, float>>
+     * @return array<int, array<int, float>>|string
      */
-    public static function GROWTH(array $yValues, array $xValues = [], mixed $newValues = [], mixed $const = true): array
+    public static function GROWTH(array $yValues, array $xValues = [], mixed $newValues = [], mixed $const = true): array|string
     {
         $yValues = Functions::flattenArray($yValues);
         $xValues = Functions::flattenArray($xValues);
         $newValues = Functions::flattenArray($newValues);
         $const = ($const === null) ? true : (bool) Functions::flattenSingleValue($const);
 
+        $validationError = self::validateRegressionSeries($yValues, $xValues, $newValues, true);
+        if ($validationError !== null) {
+            return $validationError;
+        }
+
         $bestFitExponential = Trend::calculate(Trend::TREND_EXPONENTIAL, $yValues, $xValues, $const);
+        if ($bestFitExponential->getError()) {
+            return ExcelError::DIV0();
+        }
         if (empty($newValues)) {
             $newValues = $bestFitExponential->getXValues();
         }
@@ -201,7 +210,7 @@ class Trends
 
         $bestFitLinear = Trend::calculate(Trend::TREND_LINEAR, $yValues, $xValues);
 
-        return $bestFitLinear->getIntersect();
+        return $bestFitLinear->getError() ? ExcelError::DIV0() : $bestFitLinear->getIntersect();
     }
 
     /**
@@ -294,7 +303,7 @@ class Trends
         }
 
         foreach ($yValues as $value) {
-            if ($value < 0.0) {
+            if ($value <= 0.0) {
                 return ExcelError::NAN();
             }
         }
@@ -354,7 +363,7 @@ class Trends
 
         $bestFitLinear = Trend::calculate(Trend::TREND_LINEAR, $yValues, $xValues);
 
-        return $bestFitLinear->getGoodnessOfFit();
+        return ($bestFitLinear->getError() || $bestFitLinear->hasCorrelationError()) ? ExcelError::DIV0() : ($bestFitLinear->getCorrelation() ** 2);
     }
 
     /**
@@ -378,7 +387,7 @@ class Trends
 
         $bestFitLinear = Trend::calculate(Trend::TREND_LINEAR, $yValues, $xValues);
 
-        return $bestFitLinear->getSlope();
+        return $bestFitLinear->getError() ? ExcelError::DIV0() : $bestFitLinear->getSlope();
     }
 
     /**
@@ -400,7 +409,7 @@ class Trends
 
         $bestFitLinear = Trend::calculate(Trend::TREND_LINEAR, $yValues, $xValues);
 
-        return $bestFitLinear->getStdevOfResiduals();
+        return $bestFitLinear->getError() ? ExcelError::DIV0() : $bestFitLinear->getStdevOfResiduals();
     }
 
     /**
@@ -413,16 +422,24 @@ class Trends
      * @param mixed $newValues Values of X for which we want to find Y
      * @param mixed $const A logical (boolean) value specifying whether to force the intersect to equal 0 or not
      *
-     * @return array<int, array<int, float>>
+     * @return array<int, array<int, float>>|string
      */
-    public static function TREND(array $yValues, array $xValues = [], mixed $newValues = [], mixed $const = true): array
+    public static function TREND(array $yValues, array $xValues = [], mixed $newValues = [], mixed $const = true): array|string
     {
         $yValues = Functions::flattenArray($yValues);
         $xValues = Functions::flattenArray($xValues);
         $newValues = Functions::flattenArray($newValues);
         $const = ($const === null) ? true : (bool) Functions::flattenSingleValue($const);
 
+        $validationError = self::validateRegressionSeries($yValues, $xValues, $newValues, false);
+        if ($validationError !== null) {
+            return $validationError;
+        }
+
         $bestFitLinear = Trend::calculate(Trend::TREND_LINEAR, $yValues, $xValues, $const);
+        if ($bestFitLinear->getError()) {
+            return ExcelError::DIV0();
+        }
         if (empty($newValues)) {
             $newValues = $bestFitLinear->getXValues();
         }
@@ -434,5 +451,55 @@ class Trends
         }
 
         return $returnArray;
+    }
+
+    /**
+     * @param mixed[] $yValues
+     * @param mixed[] $xValues
+     * @param mixed[] $newValues
+     */
+    private static function validateRegressionSeries(array &$yValues, array &$xValues, array &$newValues, bool $requirePositiveY): ?string
+    {
+        if ($yValues === []) {
+            return ExcelError::VALUE();
+        }
+        foreach ($yValues as $idx => $v) {
+            if (is_string($v) && ErrorValue::isError($v, true)) {
+                return $v;
+            }
+            if (!is_int($v) && !is_float($v) && !is_numeric($v)) {
+                return ExcelError::VALUE();
+            }
+            $fv = (float) $v;
+            if ($requirePositiveY && $fv <= 0.0) {
+                return ExcelError::NAN();
+            }
+            $yValues[$idx] = $fv;
+        }
+        if ($xValues !== []) {
+            if (count($xValues) !== count($yValues)) {
+                return ExcelError::REF();
+            }
+            foreach ($xValues as $idx => $v) {
+                if (is_string($v) && ErrorValue::isError($v, true)) {
+                    return $v;
+                }
+                if (!is_int($v) && !is_float($v) && !is_numeric($v)) {
+                    return ExcelError::VALUE();
+                }
+                $xValues[$idx] = (float) $v;
+            }
+        }
+        foreach ($newValues as $idx => $v) {
+            if (is_string($v) && ErrorValue::isError($v, true)) {
+                return $v;
+            }
+            if (!is_int($v) && !is_float($v) && !is_numeric($v)) {
+                return ExcelError::VALUE();
+            }
+            $newValues[$idx] = (float) $v;
+        }
+
+        return null;
     }
 }

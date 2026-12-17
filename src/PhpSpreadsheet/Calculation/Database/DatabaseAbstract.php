@@ -51,9 +51,14 @@ abstract class DatabaseAbstract
             return null;
         }
 
-        /** @var callable */
-        $callable = 'strtoupper';
-        $fieldNames = array_map($callable, array_shift($database)); //* @phpstan-ignore argument.type (array_shift can return mixed not array?)
+        $headerRow = array_shift($database);
+        if (!is_array($headerRow)) {
+            return null;
+        }
+        $fieldNames = array_map(
+            static fn (mixed $v): string => strtoupper(StringHelper::convertToString($v)),
+            $headerRow
+        );
         if (is_numeric($field)) {
             $field = (int) $field - 1;
             if ($field < 0 || $field >= count($fieldNames)) {
@@ -87,9 +92,11 @@ abstract class DatabaseAbstract
      */
     protected static function filter(array $database, array $criteria): array
     {
-        /** @var mixed[] */
         $fieldNames = array_shift($database);
         $criteriaNames = array_shift($criteria);
+        if (!is_array($fieldNames) || !is_array($criteriaNames)) {
+            return [];
+        }
 
         //    Convert the criteria into a set of AND/OR conditions with [:placeholders]
         /** @var string[] $criteriaNames */
@@ -133,10 +140,13 @@ abstract class DatabaseAbstract
     {
         $baseQuery = [];
         foreach ($criteria as $key => $criterion) {
+            if (!is_array($criterion)) {
+                continue;
+            }
             foreach ($criterion as $field => $value) {
-                $criterionName = $criteriaNames[$field];
-                if ($value !== null) {
-                    $condition = self::buildCondition($value, $criterionName);
+                $criterionName = $criteriaNames[$field] ?? null;
+                if ($value !== null && $criterionName !== null) {
+                    $condition = self::buildCondition($value, StringHelper::convertToString($criterionName));
                     $baseQuery[$key][] = $condition;
                 }
             }
@@ -206,12 +216,21 @@ abstract class DatabaseAbstract
      */
     private static function executeQuery(array $database, string $query, array $criteria, array $fields): array
     {
+        if ($query === '') {
+            return [];
+        }
         foreach ($database as $dataRow => $dataValues) {
+            if (!is_array($dataValues)) {
+                unset($database[$dataRow]);
+
+                continue;
+            }
             //    Substitute actual values from the database row for our [:placeholders]
             $conditions = $query;
             foreach ($criteria as $criterion) {
-                /** @var string $criterion */
-                /** @var mixed[] $dataValues */
+                if (!is_string($criterion)) {
+                    $criterion = StringHelper::convertToString($criterion);
+                }
                 $conditions = self::processCondition($criterion, $fields, $dataValues, $conditions);
             }
 
@@ -234,6 +253,32 @@ abstract class DatabaseAbstract
     private static function processCondition(string $criterion, array $fields, array $dataValues, string $conditions): string
     {
         $key = array_search($criterion, $fields, true);
+        if ($key === false || !array_key_exists($key, $dataValues)) {
+            foreach (['N', 'L', 'T', ''] as $prefix) {
+                $placeholder = "[{$prefix}:{$criterion}]";
+                if (str_contains($conditions, $placeholder)) {
+                    $quotedPlaceholder = preg_quote($placeholder, '/');
+                    $conditions = (string) preg_replace(
+                        '/NOT\s*\(\s*WILDCARDMATCH\s*\(\s*' . $quotedPlaceholder . '\s*,\s*"(?:[^"]|"")*"\s*\)\s*\)/i',
+                        'FALSE',
+                        $conditions
+                    );
+                    $conditions = (string) preg_replace(
+                        '/WILDCARDMATCH\s*\(\s*' . $quotedPlaceholder . '\s*,\s*"(?:[^"]|"")*"\s*\)/i',
+                        'FALSE',
+                        $conditions
+                    );
+                    $conditions = (string) preg_replace(
+                        '/' . $quotedPlaceholder . '(?:<=|>=|<>|<|>|=)(?:"(?:[^"]|"")*"|[^,)]*)/',
+                        'FALSE',
+                        $conditions
+                    );
+                    $conditions = str_replace($placeholder, 'FALSE', $conditions);
+                }
+            }
+
+            return $conditions;
+        }
 
         $dataValue = 'NULL';
         if (is_bool($dataValues[$key])) {

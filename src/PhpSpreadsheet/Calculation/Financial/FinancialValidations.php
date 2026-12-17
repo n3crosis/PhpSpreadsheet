@@ -26,6 +26,7 @@ class FinancialValidations
 
     public static function validateFloat(mixed $value): float
     {
+        $value ??= 0.0;
         if (!is_numeric($value)) {
             throw new Exception(ExcelError::VALUE());
         }
@@ -35,11 +36,16 @@ class FinancialValidations
 
     public static function validateInt(mixed $value): int
     {
+        $value ??= 0;
         if (!is_numeric($value)) {
             throw new Exception(ExcelError::VALUE());
         }
+        $floatValue = floor((float) $value);
+        if (!is_finite($floatValue) || $floatValue < (float) PHP_INT_MIN || $floatValue >= 9223372036854775808.0) {
+            throw new Exception(ExcelError::NAN());
+        }
 
-        return (int) floor((float) $value);
+        return (int) $floatValue;
     }
 
     public static function validateRate(mixed $rate): float
@@ -71,13 +77,12 @@ class FinancialValidations
         if (!is_numeric($basis)) {
             throw new Exception(ExcelError::VALUE());
         }
-
-        $basis = (int) $basis;
-        if (($basis < 0) || ($basis > 4)) {
+        $floatBasis = (float) $basis;
+        if (!is_finite($floatBasis) || $floatBasis < 0.0 || $floatBasis >= 5.0) {
             throw new Exception(ExcelError::NAN());
         }
 
-        return $basis;
+        return (int) $floatBasis;
     }
 
     public static function validatePrice(mixed $price): float

@@ -39,7 +39,7 @@ class IfErrorTest extends AllSetupTeardown
                 'MAX(ABS({-2,4,-6}))',
             ],
             'return value' => [
-                [[2.5, [[2, 3, 4]]]],
+                [[2.5, 3, 4]],
                 '{5/2, 5/0}',
                 '{2,3,4}',
             ],

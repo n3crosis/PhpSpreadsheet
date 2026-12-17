@@ -2,7 +2,10 @@
 
 namespace PhpOffice\PhpSpreadsheet\Calculation\Financial\CashFlow\Variable;
 
+use PhpOffice\PhpSpreadsheet\Calculation\Exception;
+use PhpOffice\PhpSpreadsheet\Calculation\Financial\CashFlow\CashFlowValidations;
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
+use PhpOffice\PhpSpreadsheet\Calculation\Information\ErrorValue;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
 
 class Periodic
@@ -32,34 +35,80 @@ class Periodic
     public static function rate(mixed $values, mixed $guess = 0.1): string|float
     {
         if (!is_array($values)) {
+            if (is_string($values) && ErrorValue::isError($values, true)) {
+                return $values;
+            }
+
+            return ExcelError::VALUE();
+        }
+        $guess = Functions::flattenSingleValue($guess);
+        if (is_string($guess) && ErrorValue::isError($guess, true)) {
+            return $guess;
+        }
+        $guess ??= 0.1;
+        if (!is_numeric($guess)) {
             return ExcelError::VALUE();
         }
         $values = Functions::flattenArray($values);
-        $guess = Functions::flattenSingleValue($guess);
-        if (!is_numeric($guess)) {
+        $numericValues = [];
+        $hasPositive = false;
+        $hasNegative = false;
+        foreach ($values as $v) {
+            if (is_string($v) && ErrorValue::isError($v, true)) {
+                return $v;
+            }
+            if (is_int($v) || is_float($v)) {
+                $floatVal = (float) $v;
+                $numericValues[] = $floatVal;
+                if ($floatVal > 0.0) {
+                    $hasPositive = true;
+                } elseif ($floatVal < 0.0) {
+                    $hasNegative = true;
+                }
+            }
+        }
+        if (!$hasPositive || !$hasNegative) {
             return ExcelError::VALUE();
         }
 
         // create an initial range, with a root somewhere between 0 and guess
         $x1 = 0.0;
-        $x2 = $guess;
-        $f1 = self::presentValue($x1, $values);
-        $f2 = self::presentValue($x2, $values);
+        $x2 = (float) $guess;
+        if ($x2 == 0.0) {
+            $x2 = 0.1;
+        }
+        $f1 = self::presentValue($x1, $numericValues);
+        if (is_string($f1)) {
+            return $f1;
+        }
+        $f2 = self::presentValue($x2, $numericValues);
+        if (is_string($f2)) {
+            return ExcelError::NAN();
+        }
         for ($i = 0; $i < self::FINANCIAL_MAX_ITERATIONS; ++$i) {
             if (($f1 * $f2) < 0.0) {
                 break;
             }
             if (abs($f1) < abs($f2)) {
-                $f1 = self::presentValue($x1 += 1.6 * ($x1 - $x2), $values);
+                $f1 = self::presentValue($x1 += 1.6 * ($x1 - $x2), $numericValues);
+                if (is_string($f1)) {
+                    return ExcelError::NAN();
+                }
             } else {
-                $f2 = self::presentValue($x2 += 1.6 * ($x2 - $x1), $values);
+                $f2 = self::presentValue($x2 += 1.6 * ($x2 - $x1), $numericValues);
+                if (is_string($f2)) {
+                    return ExcelError::NAN();
+                }
             }
         }
         if (($f1 * $f2) > 0.0) {
             return ExcelError::VALUE();
         }
 
-        $f = self::presentValue($x1, $values);
+        $f = self::presentValue($x1, $numericValues);
+        if (is_string($f)) {
+            return ExcelError::NAN();
+        }
         if ($f < 0.0) {
             $rtb = $x1;
             $dx = $x2 - $x1;
@@ -71,7 +120,10 @@ class Periodic
         for ($i = 0; $i < self::FINANCIAL_MAX_ITERATIONS; ++$i) {
             $dx *= 0.5;
             $x_mid = $rtb + $dx;
-            $f_mid = self::presentValue($x_mid, $values);
+            $f_mid = self::presentValue($x_mid, $numericValues);
+            if (is_string($f_mid)) {
+                return ExcelError::NAN();
+            }
             if ($f_mid <= 0.0) {
                 $rtb = $x_mid;
             }
@@ -106,31 +158,62 @@ class Periodic
             return ExcelError::DIV0();
         }
         $values = Functions::flattenArray($values);
-        /** @var float */
         $financeRate = Functions::flattenSingleValue($financeRate);
-        /** @var float */
         $reinvestmentRate = Functions::flattenSingleValue($reinvestmentRate);
-        $n = count($values);
+        if (is_string($financeRate) && ErrorValue::isError($financeRate, true)) {
+            return $financeRate;
+        }
+        if (is_string($reinvestmentRate) && ErrorValue::isError($reinvestmentRate, true)) {
+            return $reinvestmentRate;
+        }
+
+        try {
+            $financeRate = CashFlowValidations::validateRate($financeRate);
+            $reinvestmentRate = CashFlowValidations::validateRate($reinvestmentRate);
+        } catch (Exception $e) {
+            return $e->getMessage();
+        }
+        $numericValues = [];
+        foreach ($values as $v) {
+            if (is_string($v) && ErrorValue::isError($v, true)) {
+                return $v;
+            }
+            if (is_int($v) || is_float($v)) {
+                $numericValues[] = (float) $v;
+            }
+        }
+        $n = count($numericValues);
 
         $rr = 1.0 + $reinvestmentRate;
         $fr = 1.0 + $financeRate;
 
         $npvPos = $npvNeg = 0.0;
-        foreach ($values as $i => $v) {
-            /** @var float $v */
+        foreach ($numericValues as $i => $v) {
             if ($v >= 0) {
-                $npvPos += $v / $rr ** $i;
+                $denom = $rr ** $i;
+                if ($denom == 0.0) {
+                    return ExcelError::DIV0();
+                }
+                $npvPos += $v / $denom;
             } else {
-                $npvNeg += $v / $fr ** $i;
+                $denom = $fr ** $i;
+                if ($denom == 0.0) {
+                    return ExcelError::DIV0();
+                }
+                $npvNeg += $v / $denom;
             }
         }
 
-        if ($npvNeg === 0.0 || $npvPos === 0.0) {
+        if ($n <= 1 || $npvNeg == 0.0 || $npvPos == 0.0 || $rr == 0.0 || $fr == 0.0) {
             return ExcelError::DIV0();
         }
 
+        $denominator = $npvNeg * $rr;
+        if ($denominator == 0.0 || !is_finite($denominator)) {
+            return ExcelError::DIV0();
+        }
         $mirr = ((-$npvPos * $rr ** $n)
-                / ($npvNeg * ($rr))) ** (1.0 / ($n - 1)) - 1.0;
+                / $denominator) ** (1.0 / ($n - 1)) - 1.0;
 
         return is_finite($mirr) ? $mirr : ExcelError::NAN();
     }
@@ -142,20 +225,35 @@ class Periodic
      *
      * @param array<mixed> $args
      */
-    public static function presentValue(mixed $rate, ...$args): int|float
+    public static function presentValue(mixed $rate, ...$args): float|int|string
     {
         $returnValue = 0;
 
-        /** @var float */
         $rate = Functions::flattenSingleValue($rate);
+        if (is_string($rate) && ErrorValue::isError($rate, true)) {
+            return $rate;
+        }
+
+        try {
+            $rate = CashFlowValidations::validateRate($rate);
+        } catch (Exception $e) {
+            return $e->getMessage();
+        }
         $aArgs = Functions::flattenArray($args);
 
         // Calculate
         $countArgs = count($aArgs);
         for ($i = 1; $i <= $countArgs; ++$i) {
+            if (is_string($aArgs[$i - 1]) && ErrorValue::isError($aArgs[$i - 1], true)) {
+                return $aArgs[$i - 1];
+            }
             // Is it a numeric value?
             if (is_numeric($aArgs[$i - 1])) {
-                $returnValue += $aArgs[$i - 1] / (1 + $rate) ** $i;
+                $discount = (1 + $rate) ** $i;
+                if ($discount == 0.0) {
+                    return ExcelError::DIV0();
+                }
+                $returnValue += $aArgs[$i - 1] / $discount;
             }
         }
 

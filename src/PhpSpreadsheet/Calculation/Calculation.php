@@ -21,8 +21,11 @@ use PhpOffice\PhpSpreadsheet\Shared\StringHelper;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 use ReflectionClassConstant;
+use ReflectionException;
 use ReflectionMethod;
+use ReflectionNamedType;
 use ReflectionParameter;
+use stdClass;
 use Throwable;
 use TypeError;
 
@@ -141,6 +144,64 @@ class Calculation extends CalculationLocale
     private bool $suppressFormulaErrors = false;
 
     private bool $processingAnchorArray = false;
+
+    /** @var array<string, mixed> */
+    private array $quotedMaskCache = [];
+
+    /** @var array<string, true> */
+    private array $spilledErrorCells = [];
+
+    private mixed $lastResultQuotedMask = null;
+
+    private bool $persistQuotedMaskCache = true;
+
+    /** @var array<string, list<array{int, bool}>> */
+    private static array $functionArrayParamCache = [];
+
+    /** @var array<string, true> */
+    private const TEXT_PROVENANCE_FUNCTIONS = [
+        'ARRAYTOTEXT' => true,
+        'CLEAN' => true,
+        'CONCAT' => true,
+        'CONCATENATE' => true,
+        'LEFT' => true,
+        'LOWER' => true,
+        'MID' => true,
+        'PROPER' => true,
+        'REPLACE' => true,
+        'REPT' => true,
+        'RIGHT' => true,
+        'SUBSTITUTE' => true,
+        'T' => true,
+        'TEXT' => true,
+        'TEXTAFTER' => true,
+        'TEXTBEFORE' => true,
+        'TEXTJOIN' => true,
+        'TRIM' => true,
+        'UPPER' => true,
+        'VALUETOTEXT' => true,
+    ];
+
+    /** @var array<string, true> */
+    private const QUOTED_ERROR_TEXT_FUNCTIONS = [
+        'CONCAT' => true,
+        'CONCATENATE' => true,
+        'EXACT' => true,
+        'LEFT' => true,
+        'LEN' => true,
+        'LOWER' => true,
+        'MID' => true,
+        'PROPER' => true,
+        'REPLACE' => true,
+        'REPT' => true,
+        'RIGHT' => true,
+        'SUBSTITUTE' => true,
+        'TEXT' => true,
+        'TEXTAFTER' => true,
+        'TEXTBEFORE' => true,
+        'TEXTJOIN' => true,
+        'UPPER' => true,
+    ];
 
     /**
      * Error message for any error that was raised/thrown by the calculation engine.
@@ -382,6 +443,8 @@ class Calculation extends CalculationLocale
     public function clearCalculationCache(): void
     {
         $this->calculationCache = [];
+        $this->quotedMaskCache = [];
+        $this->spilledErrorCells = [];
     }
 
     /**
@@ -430,6 +493,24 @@ class Calculation extends CalculationLocale
         if (isset($this->calculationCache[$worksheetName])) {
             unset($this->calculationCache[$worksheetName]);
         }
+        foreach (array_keys($this->calculationCache) as $cacheKey) {
+            $lastBang = strrpos($cacheKey, '!');
+            if ($lastBang !== false && substr($cacheKey, 0, $lastBang) === $worksheetName) {
+                unset($this->calculationCache[$cacheKey]);
+            }
+        }
+        foreach (array_keys($this->quotedMaskCache) as $cacheKey) {
+            $lastBang = strrpos($cacheKey, '!');
+            if ($lastBang !== false && substr($cacheKey, 0, $lastBang) === $worksheetName) {
+                unset($this->quotedMaskCache[$cacheKey]);
+            }
+        }
+        foreach (array_keys($this->spilledErrorCells) as $cacheKey) {
+            $lastBang = strrpos($cacheKey, '!');
+            if ($lastBang !== false && substr($cacheKey, 0, $lastBang) === $worksheetName) {
+                unset($this->spilledErrorCells[$cacheKey]);
+            }
+        }
     }
 
     /**
@@ -437,9 +518,33 @@ class Calculation extends CalculationLocale
      */
     public function renameCalculationCacheForWorksheet(string $fromWorksheetName, string $toWorksheetName): void
     {
+        if ($fromWorksheetName === $toWorksheetName) {
+            return;
+        }
         if (isset($this->calculationCache[$fromWorksheetName])) {
             $this->calculationCache[$toWorksheetName] = &$this->calculationCache[$fromWorksheetName];
             unset($this->calculationCache[$fromWorksheetName]);
+        }
+        foreach (array_keys($this->calculationCache) as $cacheKey) {
+            $lastBang = strrpos($cacheKey, '!');
+            if ($lastBang !== false && substr($cacheKey, 0, $lastBang) === $fromWorksheetName) {
+                $this->calculationCache[$toWorksheetName . substr($cacheKey, $lastBang)] = $this->calculationCache[$cacheKey];
+                unset($this->calculationCache[$cacheKey]);
+            }
+        }
+        foreach (array_keys($this->quotedMaskCache) as $cacheKey) {
+            $lastBang = strrpos($cacheKey, '!');
+            if ($lastBang !== false && substr($cacheKey, 0, $lastBang) === $fromWorksheetName) {
+                $this->quotedMaskCache[$toWorksheetName . substr($cacheKey, $lastBang)] = $this->quotedMaskCache[$cacheKey];
+                unset($this->quotedMaskCache[$cacheKey]);
+            }
+        }
+        foreach (array_keys($this->spilledErrorCells) as $cacheKey) {
+            $lastBang = strrpos($cacheKey, '!');
+            if ($lastBang !== false && substr($cacheKey, 0, $lastBang) === $fromWorksheetName) {
+                $this->spilledErrorCells[$toWorksheetName . substr($cacheKey, $lastBang)] = true;
+                unset($this->spilledErrorCells[$cacheKey]);
+            }
         }
     }
 
@@ -496,11 +601,20 @@ class Calculation extends CalculationLocale
      */
     private function restoreCellReferenceShape(string $functionName, array $arg, mixed $value): mixed
     {
+        if (is_array($value)) {
+            return $value;
+        }
         if (
-            $arg['type'] !== 'Cell Value'
-            || is_array($value)
+            $value === null
+            && in_array($arg['type'], ['Cell Value', 'Cell Reference', 'Value'], true)
+            && in_array($functionName, ['COUNT', 'COUNTA'], true)
+        ) {
+            return [1 => ['A' => null]];
+        }
+        if (
+            $this->getInstanceArrayReturnType() !== self::RETURN_ARRAY_AS_ARRAY
+            || $arg['type'] !== 'Cell Value'
             || !is_string($arg['reference'])
-            || $this->getInstanceArrayReturnType() !== self::RETURN_ARRAY_AS_ARRAY
             || !in_array($functionName, ['MAX', 'MIN', 'SUM'], true)
         ) {
             return $value;
@@ -767,6 +881,8 @@ class Calculation extends CalculationLocale
         $wsCellReference = $wsTitle . '!' . $cellID;
 
         if (($cellID !== null) && ($this->getValueFromCache($wsCellReference, $cellValue))) {
+            $this->lastResultQuotedMask = $this->getQuotedMaskCacheEntry($wsCellReference);
+
             return $cellValue;
         }
         $this->debugLog->writeDebugLog('Evaluating formula for cell %s', $wsCellReference);
@@ -795,6 +911,8 @@ class Calculation extends CalculationLocale
         //    Parse the formula onto the token stack and calculate the value
         $this->cyclicReferenceStack->push($wsCellReference);
 
+        $this->lastResultQuotedMask = null;
+
         try {
             $cellValue = $this->processTokenStack($this->internalParseFormula($formula, $cell), $cellID, $cell);
         } finally {
@@ -804,6 +922,7 @@ class Calculation extends CalculationLocale
         // Save to calculation cache
         if ($cellID !== null) {
             $this->saveValueToCache($wsCellReference, $cellValue);
+            $this->setQuotedMaskCacheEntry($wsCellReference, $this->lastResultQuotedMask);
         }
 
         //    Return the calculated value
@@ -1519,6 +1638,7 @@ class Calculation extends CalculationLocale
                     $localeConstant = false;
                     $stackItemType = 'Value';
                     $stackItemReference = null;
+                    $isQuotedString = false;
 
                     //    If the last entry on the stack was a : operator, then we may have a row or column range reference
                     $testPrevOp = $stack->last(1);
@@ -1595,6 +1715,9 @@ class Calculation extends CalculationLocale
                     } elseif ($opCharacter === self::FORMULA_STRING_QUOTE) {
                         //    UnEscape any quotes within the string
                         $val = self::wrapResult(str_replace('""', self::FORMULA_STRING_QUOTE, StringHelper::convertToString(self::unwrapResult($val))));
+                        if (is_string($val) && Information\ErrorValue::isError(self::unwrapResult($val), true)) {
+                            $isQuotedString = true;
+                        }
                     } elseif (isset(self::EXCEL_CONSTANTS[trim(strtoupper($val))])) {
                         $stackItemType = 'Constant';
                         $excelConstant = trim(strtoupper($val));
@@ -1643,7 +1766,7 @@ class Calculation extends CalculationLocale
                         }
                     }
 
-                    $details = $stack->getStackItem($stackItemType, $val, $stackItemReference);
+                    $details = $stack->getStackItem($stackItemType, $val, $stackItemReference, $isQuotedString ? true : null);
                     if ($localeConstant) {
                         $details['localeValue'] = $localeConstant;
                     }
@@ -1732,6 +1855,11 @@ class Calculation extends CalculationLocale
             $rowKey = array_shift($rKeys);
             if (is_array($operand[$rowKey]) === false) {
                 $operandData['value'] = $operand[$rowKey];
+                if (array_key_exists('quotedMask', $operandData) && is_array($operandData['quotedMask'])) {
+                    $mask = $operandData['quotedMask'];
+                    $elemMask = array_key_exists($rowKey, $mask) ? $mask[$rowKey] : reset($mask);
+                    $operandData['quotedMask'] = self::firstLeafQuotedMask($elemMask);
+                }
 
                 return $operand[$rowKey];
             }
@@ -1751,6 +1879,70 @@ class Calculation extends CalculationLocale
     private static int $matchIndex9 = 9;
 
     private static int $matchIndex10 = 10;
+
+    /**
+     * Depth-first count of leaf elements in a possibly nested array, stopping immediately at 2 (O(1)).
+     *
+     * @param mixed[] $value
+     */
+    private static function countUpToTwoElements(array $value, int &$count = 0): int
+    {
+        foreach ($value as $item) {
+            if (is_array($item)) {
+                self::countUpToTwoElements($item, $count);
+                if ($count >= 2) {
+                    return 2;
+                }
+            } elseif (++$count >= 2) {
+                return 2;
+            }
+        }
+
+        return $count;
+    }
+
+    /**
+     * Determine whether a branch token guarded by onlyIf ($pruneWhenTrue = false)
+     * or onlyIfNot ($pruneWhenTrue = true) should be pruned.
+     *
+     * @param array<string, mixed> $branchStore
+     * @param array<string, string> $branchDecisionCache
+     */
+    private static function shouldPruneBranch(
+        array $branchStore,
+        array &$branchDecisionCache,
+        string $branchStoreKey,
+        bool $pruneWhenTrue,
+        stdClass $prunedBranchMarker
+    ): bool {
+        if (!array_key_exists($branchStoreKey, $branchStore)) {
+            return false;
+        }
+
+        if (!isset($branchDecisionCache[$branchStoreKey])) {
+            $storeValue = $branchStore[$branchStoreKey];
+            if ($storeValue === $prunedBranchMarker) {
+                $branchDecisionCache[$branchStoreKey] = 'both';
+            } elseif (is_array($storeValue) && self::countUpToTwoElements($storeValue) > 1) {
+                // An array condition is evaluated element by element, so no branch can be pruned
+                $branchDecisionCache[$branchStoreKey] = 'none';
+            } else {
+                $coerced = Logical\Conditional::coerceCondition($storeValue);
+                if (is_string($coerced)) {
+                    $branchDecisionCache[$branchStoreKey] = 'both';
+                } else {
+                    $branchDecisionCache[$branchStoreKey] = $coerced ? 'true' : 'false';
+                }
+            }
+        }
+
+        return match ($branchDecisionCache[$branchStoreKey]) {
+            'both' => true,
+            'true' => $pruneWhenTrue,
+            'false' => !$pruneWhenTrue,
+            default => false,
+        };
+    }
 
     /**
      * @param array<mixed>|false $tokens
@@ -1775,6 +1967,9 @@ class Calculation extends CalculationLocale
         $fakedForBranchPruning = [];
         // help us to know when pruning ['branchTestId' => true/false]
         $branchStore = [];
+        /** @var array<string, string> $branchDecisionCache */
+        $branchDecisionCache = [];
+        $prunedBranchMarker = new stdClass();
         //    Loop through each token in turn
         foreach ($tokens as $tokenIdx => $tokenData) {
             /** @var mixed[] $tokenData */
@@ -1789,23 +1984,8 @@ class Calculation extends CalculationLocale
             if ($this->branchPruningEnabled && isset($tokenData['onlyIf'])) {
                 /** @var string */
                 $onlyIfStoreKey = $tokenData['onlyIf'];
-                $storeValue = $branchStore[$onlyIfStoreKey] ?? null;
-                $storeValueAsBool = ($storeValue === null)
-                    ? true : (bool) Functions::flattenSingleValue($storeValue);
-                // An array condition is evaluated element by element, so no branch can be pruned
-                $storeValueIsArray = is_array($storeValue) && count(Functions::flattenArray($storeValue)) > 1;
-                if (is_array($storeValue)) {
-                    $wrappedItem = end($storeValue);
-                    $storeValue = is_array($wrappedItem) ? end($wrappedItem) : $wrappedItem;
-                }
-
-                if (
-                    !$storeValueIsArray
-                    && (isset($storeValue) || $tokenData['reference'] === 'NULL')
-                    && (!$storeValueAsBool || Information\ErrorValue::isError($storeValue) || ($storeValue === 'Pruned branch'))
-                ) {
+                if (self::shouldPruneBranch($branchStore, $branchDecisionCache, $onlyIfStoreKey, false, $prunedBranchMarker)) {
                     // If branching value is not true, we don't need to compute
-                    /** @var string $onlyIfStoreKey */
                     if (!isset($fakedForBranchPruning['onlyIf-' . $onlyIfStoreKey])) {
                         /** @var string $token */
                         $stack->push('Value', 'Pruned branch (only if ' . $onlyIfStoreKey . ') ' . $token);
@@ -1815,7 +1995,8 @@ class Calculation extends CalculationLocale
                     if (isset($storeKey)) {
                         // We are processing an if condition
                         // We cascade the pruning to the depending branches
-                        $branchStore[$storeKey] = 'Pruned branch';
+                        $branchStore[$storeKey] = $prunedBranchMarker;
+                        unset($branchDecisionCache[$storeKey]);
                         $fakedForBranchPruning['onlyIfNot-' . $storeKey] = true;
                         $fakedForBranchPruning['onlyIf-' . $storeKey] = true;
                     }
@@ -1827,21 +2008,7 @@ class Calculation extends CalculationLocale
             if ($this->branchPruningEnabled && isset($tokenData['onlyIfNot'])) {
                 /** @var string */
                 $onlyIfNotStoreKey = $tokenData['onlyIfNot'];
-                $storeValue = $branchStore[$onlyIfNotStoreKey] ?? null;
-                $storeValueAsBool = ($storeValue === null)
-                    ? true : (bool) Functions::flattenSingleValue($storeValue);
-                // An array condition is evaluated element by element, so no branch can be pruned
-                $storeValueIsArray = is_array($storeValue) && count(Functions::flattenArray($storeValue)) > 1;
-                if (is_array($storeValue)) {
-                    $wrappedItem = end($storeValue);
-                    $storeValue = is_array($wrappedItem) ? end($wrappedItem) : $wrappedItem;
-                }
-
-                if (
-                    !$storeValueIsArray
-                    && (isset($storeValue) || $tokenData['reference'] === 'NULL')
-                    && ($storeValueAsBool || Information\ErrorValue::isError($storeValue) || ($storeValue === 'Pruned branch'))
-                ) {
+                if (self::shouldPruneBranch($branchStore, $branchDecisionCache, $onlyIfNotStoreKey, true, $prunedBranchMarker)) {
                     // If branching value is true, we don't need to compute
                     if (!isset($fakedForBranchPruning['onlyIfNot-' . $onlyIfNotStoreKey])) {
                         /** @var string $token */
@@ -1852,7 +2019,8 @@ class Calculation extends CalculationLocale
                     if (isset($storeKey)) {
                         // We are processing an if condition
                         // We cascade the pruning to the depending branches
-                        $branchStore[$storeKey] = 'Pruned branch';
+                        $branchStore[$storeKey] = $prunedBranchMarker;
+                        unset($branchDecisionCache[$storeKey]);
                         $fakedForBranchPruning['onlyIfNot-' . $storeKey] = true;
                         $fakedForBranchPruning['onlyIf-' . $storeKey] = true;
                     }
@@ -1865,18 +2033,33 @@ class Calculation extends CalculationLocale
                 if ($cell === null) {
                     return $this->raiseFormulaError('Structured References must exist in a Cell context');
                 }
+                if ($pCellWorksheet !== null && $originalCoordinate !== null) {
+                    $cell = $pCellWorksheet->getCell($originalCoordinate);
+                }
 
                 try {
                     $cellRange = $token->parse($cell);
                     if (str_contains($cellRange, ':')) {
                         $this->debugLog->writeDebugLog('Evaluating Structured Reference %s as Cell Range %s', $token->value(), $cellRange);
-                        $rangeValue = self::getInstance($cell->getWorksheet()->getParent())->calculateFormulaValue("={$cellRange}", $cellRange, $cell);
-                        $stack->push('Value', $rangeValue);
+                        $rangeCalc = self::getInstance($cell->getWorksheet()->getParent());
+                        $rangeValue = $rangeCalc->calculateFormulaValue("={$cellRange}", $cellRange, $cell);
+                        $stack->push('Value', $rangeValue, null, $rangeCalc->lastResultQuotedMask);
                         $this->debugLog->writeDebugLog('Evaluated Structured Reference %s as value %s', $token->value(), $this->showValue($rangeValue));
                     } else {
                         $this->debugLog->writeDebugLog('Evaluating Structured Reference %s as Cell %s', $token->value(), $cellRange);
-                        $cellValue = $cell->getWorksheet()->getCell($cellRange)->getCalculatedValue(false);
-                        $stack->push('Cell Reference', $cellValue, $cellRange);
+                        $cellSheet = $cell->getWorksheet();
+                        $cellValue = $cellSheet->getCell($cellRange)->getCalculatedValue(false);
+                        $structQuotedMask = null;
+                        if (self::valueHasErrorString($cellValue)) {
+                            $structQuotedMask = $this->extractSingleCellQuotedMask($cellSheet, $cellRange);
+                            if (!is_array($cellValue)) {
+                                $structQuotedMask = self::firstLeafQuotedMask($structQuotedMask);
+                            }
+                        }
+                        if ($pCellWorksheet !== null && $originalCoordinate !== null) {
+                            $cell = $pCellWorksheet->getCell($originalCoordinate);
+                        }
+                        $stack->push('Cell Reference', self::wrapResult($cellValue), $cellRange, $structQuotedMask);
                         $this->debugLog->writeDebugLog('Evaluated Structured Reference %s as value %s', $token->value(), $this->showValue($cellValue));
                     }
                 } catch (Exception $e) {
@@ -1918,10 +2101,7 @@ class Calculation extends CalculationLocale
                     case '<=': // Less than or Equal to
                     case '=': // Equality
                     case '<>': // Inequality
-                        $result = $this->executeBinaryComparisonOperation($operand1, $operand2, (string) $token, $stack);
-                        if (isset($storeKey)) {
-                            $branchStore[$storeKey] = $result;
-                        }
+                        $this->executeBinaryComparisonOperation($operand1, $operand2, (string) $token, $stack);
 
                         break;
                     // Binary Operators
@@ -2006,18 +2186,23 @@ class Calculation extends CalculationLocale
                                 break;
                             }
                             $cellRef = Coordinate::stringFromColumnIndex(min($oCol) + 1) . min($oRow) . ':' . Coordinate::stringFromColumnIndex(max($oCol) + 1) . max($oRow);
+                            $rangeQuotedMask = null;
                             if ($pCellParent !== null && $this->spreadsheet !== null) {
-                                if ($operand1Data['value'] === ExcelError::REF()) {
+                                if ($operand1Data['value'] === ExcelError::REF() && self::firstLeafQuotedMask($operand1Data['quotedMask'] ?? null) !== true) {
                                     $cellValue = ExcelError::REF();
                                 } else {
-                                    $cellValue = $this->extractCellRange($cellRef, $this->spreadsheet->getSheetByName($sheet1), false);
+                                    $targetRangeSheet = $this->spreadsheet->getSheetByName($sheet1);
+                                    $cellValue = $this->extractCellRange($cellRef, $targetRangeSheet, false);
+                                    if ($targetRangeSheet !== null && self::valueHasErrorString($cellValue)) {
+                                        $rangeQuotedMask = $this->extractRangeQuotedMask($cellValue, $targetRangeSheet);
+                                    }
                                 }
                             } else {
                                 return $this->raiseFormulaError('Unable to access Cell Reference');
                             }
 
                             $this->debugLog->writeDebugLog('Evaluation Result is %s', $this->showTypeDetails($cellValue));
-                            $stack->push('Cell Reference', $cellValue, $cellRef);
+                            $stack->push('Cell Reference', $cellValue, $cellRef, $rangeQuotedMask);
                         } else {
                             $this->debugLog->writeDebugLog('Evaluation Result is a #REF! Error');
                             $stack->push('Error', ExcelError::REF(), null);
@@ -2029,10 +2214,7 @@ class Calculation extends CalculationLocale
                     case '*':            //    Multiplication
                     case '/':            //    Division
                     case '^':            //    Exponential
-                        $result = $this->executeNumericBinaryOperation($operand1, $operand2, $token, $stack);
-                        if (isset($storeKey)) {
-                            $branchStore[$storeKey] = $result;
-                        }
+                        $this->executeNumericBinaryOperation($operand1, $operand2, $token, $stack);
 
                         break;
                     case '&':            //    Concatenation
@@ -2041,7 +2223,12 @@ class Calculation extends CalculationLocale
                         //        matrix operation
                         $operand1 = self::boolToString($operand1);
                         $operand2 = self::boolToString($operand2);
+                        $op1Mask = $operand1Data['quotedMask'] ?? null;
+                        $op2Mask = $operand2Data['quotedMask'] ?? null;
+                        $concatMask = null;
                         if (is_array($operand1) || is_array($operand2)) {
+                            $op1WasFlat1d = is_array($operand1) && $operand1 !== [] && !is_array(reset($operand1));
+                            $op2WasFlat1d = is_array($operand2) && $operand2 !== [] && !is_array(reset($operand2));
                             if (is_string($operand1)) {
                                 $operand1 = self::unwrapResult($operand1);
                             }
@@ -2051,50 +2238,83 @@ class Calculation extends CalculationLocale
                             //    Ensure that both operands are arrays/matrices
                             [$rows, $columns] = self::checkMatrixOperands($operand1, $operand2, 2);
 
+                            if ($op1WasFlat1d && is_array($op1Mask) && $op1Mask !== [] && !is_array(reset($op1Mask))) {
+                                $op1Mask = array_map(static fn (mixed $m): array => [$m], $op1Mask);
+                            }
+                            if ($op2WasFlat1d && is_array($op2Mask) && $op2Mask !== [] && !is_array(reset($op2Mask))) {
+                                $op2Mask = array_map(static fn (mixed $m): array => [$m], $op2Mask);
+                            }
+                            $op1MaskNorm = self::normalizeGrid($op1Mask);
+                            $op2MaskNorm = self::normalizeGrid($op2Mask);
+                            $maskGrid = [];
+                            $hasQuotedConcat = false;
                             for ($row = 0; $row < $rows; ++$row) {
                                 for ($column = 0; $column < $columns; ++$column) {
                                     /** @var mixed[][] $operand1 */
-                                    $op1x = self::boolToString($operand1[$row][$column]);
+                                    $op1Raw = $operand1[$row][$column] ?? null;
+                                    $op1MaskCell = self::gridElementAt($op1MaskNorm, $row, $column, false);
+                                    if (is_array($op1Raw)) {
+                                        $op1Raw = Functions::flattenSingleValue($op1Raw);
+                                        $op1MaskCell = self::firstLeafQuotedMask($op1MaskCell);
+                                    }
+                                    $op1x = self::boolToString($op1Raw);
                                     /** @var mixed[][] $operand2 */
-                                    $op2x = self::boolToString($operand2[$row][$column]);
-                                    if (Information\ErrorValue::isError($op1x)) {
-                                        // no need to do anything
-                                    } elseif (Information\ErrorValue::isError($op2x)) {
+                                    $op2Raw = $operand2[$row][$column] ?? null;
+                                    $op2MaskCell = self::gridElementAt($op2MaskNorm, $row, $column, false);
+                                    if (is_array($op2Raw)) {
+                                        $op2Raw = Functions::flattenSingleValue($op2Raw);
+                                        $op2MaskCell = self::firstLeafQuotedMask($op2MaskCell);
+                                    }
+                                    $op2x = self::boolToString($op2Raw);
+                                    $op1IsQuoted = $op1MaskCell === true;
+                                    $op2IsQuoted = $op2MaskCell === true;
+                                    if (!$op1IsQuoted && Information\ErrorValue::isError($op1x)) {
+                                        $operand1[$row][$column] = $op1x;
+                                        $maskGrid[$row][$column] = false;
+                                    } elseif (!$op2IsQuoted && Information\ErrorValue::isError($op2x)) {
                                         $operand1[$row][$column] = $op2x;
+                                        $maskGrid[$row][$column] = false;
                                     } else {
                                         /** @var string $op1x */
                                         /** @var string $op2x */
-                                        $operand1[$row][$column]
-                                            = StringHelper::substring(
-                                                $op1x . $op2x,
-                                                0,
-                                                DataType::MAX_STRING_LENGTH
-                                            );
+                                        $concatStr = StringHelper::substring(
+                                            $op1x . $op2x,
+                                            0,
+                                            DataType::MAX_STRING_LENGTH
+                                        );
+                                        $operand1[$row][$column] = $concatStr;
+                                        $isErrShape = Information\ErrorValue::isError($concatStr, true);
+                                        $maskGrid[$row][$column] = $isErrShape;
+                                        if ($isErrShape) {
+                                            $hasQuotedConcat = true;
+                                        }
                                     }
                                 }
                             }
                             $result = $operand1;
+                            if ($hasQuotedConcat) {
+                                $concatMask = $maskGrid;
+                            }
                         } else {
-                            if (Information\ErrorValue::isError($operand1)) {
+                            if (self::firstLeafQuotedMask($op1Mask) !== true && Information\ErrorValue::isError($operand1)) {
                                 $result = $operand1;
-                            } elseif (Information\ErrorValue::isError($operand2)) {
+                            } elseif (self::firstLeafQuotedMask($op2Mask) !== true && Information\ErrorValue::isError($operand2)) {
                                 $result = $operand2;
                             } else {
-                                $result = str_replace('""', self::FORMULA_STRING_QUOTE, self::unwrapResult($operand1) . self::unwrapResult($operand2)); //* @phpstan-ignore binaryOp.invalid (unwrapresult can return mixed rather than string)
-                                $result = StringHelper::substring(
-                                    $result,
+                                $concatRaw = StringHelper::convertToString(self::unwrapResult($operand1)) . StringHelper::convertToString(self::unwrapResult($operand2));
+                                $concatRaw = StringHelper::substring(
+                                    $concatRaw,
                                     0,
                                     DataType::MAX_STRING_LENGTH
                                 );
-                                $result = self::FORMULA_STRING_QUOTE . $result . self::FORMULA_STRING_QUOTE;
+                                $result = self::FORMULA_STRING_QUOTE . $concatRaw . self::FORMULA_STRING_QUOTE;
+                                if (Information\ErrorValue::isError($concatRaw, true)) {
+                                    $concatMask = true;
+                                }
                             }
                         }
                         $this->debugLog->writeDebugLog('Evaluation Result is %s', $this->showTypeDetails($result));
-                        $stack->push('Value', $result);
-
-                        if (isset($storeKey)) {
-                            $branchStore[$storeKey] = $result;
-                        }
+                        $stack->push('Value', $result, null, $concatMask);
 
                         break;
                     case '∩':            //    Intersect
@@ -2161,9 +2381,6 @@ class Calculation extends CalculationLocale
 
                     $this->debugLog->writeDebugLog('Evaluation Result is %s', $this->showTypeDetails($result));
                     $stack->push('Value', $result);
-                    if (isset($storeKey)) {
-                        $branchStore[$storeKey] = $result;
-                    }
                 } else {
                     $this->executeNumericBinaryOperation($multiplier, $arg, '*', $stack);
                 }
@@ -2260,20 +2477,33 @@ class Calculation extends CalculationLocale
                     }
                 }
 
+                $cellSheetForMask = null;
+                $cellRefForMask = $cellRef;
+                if (isset($matches[2]) && (string) $matches[2] !== '' && $this->spreadsheet !== null) {
+                    $cellSheetForMask = $this->spreadsheet->getSheetByName(trim((string) $matches[2], "\"'"));
+                } else {
+                    $cellSheetForMask = $pCellWorksheet;
+                }
+                $wasScalarized = false;
                 if ($this->getInstanceArrayReturnType() === self::RETURN_ARRAY_AS_ARRAY && !$this->processingAnchorArray && is_array($cellValue)) {
+                    $wasScalarized = true;
                     while (is_array($cellValue)) {
                         $cellValue = array_shift($cellValue);
                     }
                     if (is_string($cellValue)) {
-                        $cellValue = Preg::replace('/"/', '""', $cellValue);
+                        $cellValue = self::wrapResult($cellValue);
                     }
                     $this->debugLog->writeDebugLog('Scalar Result for cell %s is %s', $cellRef, $this->showTypeDetails($cellValue));
                 }
-                $this->processingAnchorArray = false;
-                $stack->push('Cell Value', $cellValue, $cellRef);
-                if (isset($storeKey)) {
-                    $branchStore[$storeKey] = $cellValue;
+                $cellQuotedMask = null;
+                if ($cellSheetForMask !== null && is_string($cellRefForMask) && self::valueHasErrorString($cellValue)) {
+                    $cellQuotedMask = $this->extractSingleCellQuotedMask($cellSheetForMask, $cellRefForMask);
+                    if ($wasScalarized || !is_array($cellValue) || self::countUpToTwoElements($cellValue) <= 1) {
+                        $cellQuotedMask = self::firstLeafQuotedMask($cellQuotedMask);
+                    }
                 }
+                $this->processingAnchorArray = false;
+                $stack->push('Cell Value', $cellValue, $cellRef, $cellQuotedMask);
             } elseif (preg_match('/^' . self::CALCULATION_REGEXP_FUNCTION . '$/miu', StringHelper::convertToString($token ?? ''), $matches)) {
                 // if the token is a function, pop arguments off the stack, hand them to the function, and push the result back on
                 if ($cell !== null && $pCellParent !== null) {
@@ -2305,10 +2535,30 @@ class Calculation extends CalculationLocale
                     $args = $argArrayVals = [];
                     $emptyArguments = [];
                     $argReferences = [];
+                    $argTypes = [];
+                    $argQuotedMasks = [];
+                    $textSplitRawErrors = [];
                     for ($i = 0; $i < $argCount; ++$i) {
                         $arg = $stack->pop();
                         $a = $argCount - $i - 1;
                         $argReferences[$a] = is_array($arg) && is_string($arg['reference'] ?? null) ? $arg['reference'] : null;
+                        $argTypes[$a] = is_array($arg) && is_string($arg['type'] ?? null) ? $arg['type'] : null;
+                        $argQuotedMasks[$a] = is_array($arg) ? ($arg['quotedMask'] ?? null) : null;
+                        if ($functionName === 'TEXTSPLIT' && is_array($arg)) {
+                            if ($a <= 2) {
+                                $rawErr = self::findFirstUnquotedError($arg['value'] ?? null, $argQuotedMasks[$a]);
+                                if ($rawErr !== null) {
+                                    $textSplitRawErrors[$a] = $rawErr;
+                                }
+                            } elseif ($a === 3 || $a === 4) {
+                                $rawErr = self::findFirstUnquotedError($arg['value'] ?? null, $argQuotedMasks[$a]);
+                                if ($rawErr !== null) {
+                                    $textSplitRawErrors[$a] = $rawErr;
+                                } elseif (self::firstLeafQuotedMask($argQuotedMasks[$a]) === true) {
+                                    $textSplitRawErrors[$a] = ExcelError::VALUE();
+                                }
+                            }
+                        }
                         if (
                             ($passByReference)
                             && (isset($phpSpreadsheetFunctions[$functionName]['passByReference'][$a])) //* @phpstan-ignore offsetAccess.nonOffsetAccessible (possibly need to pass 2 arguments to isset)
@@ -2346,13 +2596,42 @@ class Calculation extends CalculationLocale
                             }
                         } else {
                             /** @var mixed[] $arg */
-                            if ($arg['type'] === 'Empty Argument' && in_array($functionName, ['MIN', 'MINA', 'MAX', 'MAXA', 'IF'], true)) {
+                            if ($arg['type'] === 'Empty Argument' && in_array($functionName, ['MIN', 'MINA', 'MAX', 'MAXA', 'IF', 'IFS'], true)) {
                                 $emptyArguments[] = false;
                                 $args[] = $arg['value'] = 0;
                                 $this->debugLog->writeDebugLog('Empty Argument reevaluated as 0');
                             } else {
                                 $emptyArguments[] = $arg['type'] === 'Empty Argument';
-                                $args[] = $this->restoreCellReferenceShape($functionName, $arg, self::unwrapResult($arg['value']));
+                                $argValue = $this->restoreCellReferenceShape($functionName, $arg, self::unwrapResult($arg['value']));
+                                if (
+                                    $arg['type'] !== 'Empty Argument'
+                                    && (
+                                        (in_array($functionName, ['ZTEST', 'Z.TEST'], true) && $a === 2 && $arg['type'] !== 'Cell Value')
+                                        || (in_array($functionName, ['COMBIN', 'COMBINA'], true) && $arg['type'] !== 'Cell Value')
+                                        || (in_array($functionName, ['FLOOR.MATH', 'CEILING.MATH', 'FLOOR.ODS', 'CEILING.ODS'], true) && $a === 1)
+                                        || (in_array($functionName, ['PERCENTRANK', 'PERCENTRANK.INC', 'PERCENTRANK.EXC'], true) && $a === 2)
+                                        || ($functionName === 'ACCRINT' && $a === 4)
+                                        || ($functionName === 'ACCRINTM' && $a === 3)
+                                        || ($functionName === 'RANDARRAY' && $a <= 3)
+                                    )
+                                ) {
+                                    if ($argValue === null) {
+                                        $argValue = 0.0;
+                                    } elseif (is_array($argValue)) {
+                                        array_walk_recursive($argValue, static function (mixed &$leaf): void {
+                                            if ($leaf === null) {
+                                                $leaf = 0.0;
+                                            }
+                                        });
+                                    }
+                                }
+                                if (
+                                    ($functionName === 'IF' && $a === 0)
+                                    || ($functionName === 'IFS' && $a % 2 === 0)
+                                ) {
+                                    $argValue = self::sanitizeQuotedErrorCondition($argValue, $argQuotedMasks[$a] ?? null);
+                                }
+                                $args[] = $argValue;
                             }
                             if ($functionName !== 'MKMATRIX') {
                                 $argArrayVals[] = $this->showValue($arg['value']);
@@ -2397,21 +2676,90 @@ class Calculation extends CalculationLocale
                     }
 
                     /** @var callable $functionCall */
-                    try {
-                        $result = call_user_func_array($functionCall, $args);
-                    } catch (TypeError $e) {
-                        if (!$this->suppressFormulaErrors) {
-                            throw $e;
+                    $textSplitProvenanceMask = null;
+                    $hasTextSplitProvenance = false;
+                    if ($textSplitRawErrors !== []) {
+                        ksort($textSplitRawErrors);
+                        $result = reset($textSplitRawErrors);
+                    } elseif ($functionName === 'TEXTSPLIT') {
+                        $orderedTextSplitArgs = array_values($args);
+                        [$result, $textSplitProvenanceMask] = TextData\Text::splitWithQuotedMaskAndProvenance(
+                            $orderedTextSplitArgs[0] ?? null,
+                            $orderedTextSplitArgs[1] ?? null,
+                            $orderedTextSplitArgs[2] ?? null,
+                            $orderedTextSplitArgs[3] ?? false,
+                            $orderedTextSplitArgs[4] ?? false,
+                            array_key_exists(5, $orderedTextSplitArgs) ? $orderedTextSplitArgs[5] : '#N/A',
+                            self::firstLeafQuotedMask($argQuotedMasks[0] ?? null) === true,
+                            array_key_exists(5, $orderedTextSplitArgs) && self::firstLeafQuotedMask($argQuotedMasks[5] ?? null) === true
+                        );
+                        $hasTextSplitProvenance = true;
+                    } elseif (
+                        $functionName === 'ARRAYTOTEXT'
+                        && (self::maskHasQuoted($argQuotedMasks[0] ?? null) || self::maskHasQuoted($argQuotedMasks[1] ?? null))
+                    ) {
+                        $orderedArrayToTextArgs = array_values($args);
+                        $result = TextData\Text::fromArrayWithQuotedMask(
+                            $orderedArrayToTextArgs[0] ?? null,
+                            $orderedArrayToTextArgs[1] ?? 0,
+                            $argQuotedMasks[0] ?? null,
+                            self::firstLeafQuotedMask($argQuotedMasks[1] ?? null) === true
+                        );
+                    } elseif (
+                        isset(self::QUOTED_ERROR_TEXT_FUNCTIONS[$functionName])
+                        && self::maskHasQuoted($argQuotedMasks)
+                    ) {
+                        $result = $this->evaluateQuotedTextFunction($functionName, $functionCall, $args, $argQuotedMasks);
+                    } elseif (
+                        in_array($functionName, ['NPV', 'MIRR', 'IRR'], true)
+                        && self::maskHasQuoted($argQuotedMasks)
+                    ) {
+                        $sanitizedArgs = self::replaceQuotedErrorStringsWithPlaceholder($args, $argQuotedMasks);
+                        $result = call_user_func_array($functionCall, $sanitizedArgs);
+                    } else {
+                        $requiredArrayParamError = self::prepareRequiredArrayParams($functionCall, $args, $argQuotedMasks);
+                        if ($requiredArrayParamError !== null) {
+                            $result = $requiredArrayParamError;
+                        } else {
+                            try {
+                                $result = call_user_func_array($functionCall, $args);
+                            } catch (TypeError $e) {
+                                $argError = self::findUnquotedScalarErrorInArgs($args, $argQuotedMasks)
+                                    ?? self::findFirstUnquotedErrorInArgs($args, $argQuotedMasks);
+                                if ($argError !== null) {
+                                    $result = $argError;
+                                } elseif (!$this->suppressFormulaErrors) {
+                                    throw $e;
+                                } else {
+                                    $result = false;
+                                }
+                            }
                         }
-                        $result = false;
                     }
                     if ($functionName !== 'MKMATRIX') {
                         $this->debugLog->writeDebugLog('Evaluation Result for %s() function call is %s', self::localeFunc($functionName), $this->showTypeDetails($result));
                     }
-                    $stack->push('Value', self::wrapResult($result), self::referenceReturnedByFunction($functionName, $args, $argReferences));
-                    if (isset($storeKey)) {
-                        $branchStore[$storeKey] = $result;
+                    if ($hasTextSplitProvenance) {
+                        $resultQuotedMask = $textSplitProvenanceMask;
+                    } elseif ($functionName === 'ANCHORARRAY' && is_array($result)) {
+                        $orderedAnchorArgs = array_values($args);
+                        $anchorRef = $argReferences[0] ?? (is_string($orderedAnchorArgs[0] ?? null) ? $orderedAnchorArgs[0] : null);
+                        $resultQuotedMask = null;
+                        if (is_string($anchorRef) && $anchorRef !== '') {
+                            [$anchorWsName, $anchorCoord] = Worksheet::extractSheetTitle($anchorRef, true, true);
+                            $anchorSheet = ($anchorWsName === '' || $anchorWsName === null)
+                                ? $pCellWorksheet
+                                : $this->spreadsheet?->getSheetByName((string) $anchorWsName);
+                            if ($anchorSheet !== null && is_string($anchorCoord) && $anchorCoord !== '') {
+                                $resultQuotedMask = $this->getQuotedMaskCacheEntry(
+                                    $anchorSheet->getTitle() . '!' . strtoupper(str_replace('$', '', $anchorCoord))
+                                );
+                            }
+                        }
+                    } else {
+                        $resultQuotedMask = $this->resolveResultQuotedMask($functionName, $args, $argQuotedMasks, $result);
                     }
+                    $stack->push('Value', self::wrapResult($result), self::referenceReturnedByFunction($functionName, $args, $argReferences, $argTypes, $pCellWorksheet), $resultQuotedMask);
                 }
             } else {
                 // if the token is a number, boolean, string or an Excel error, push it onto the stack
@@ -2419,16 +2767,15 @@ class Calculation extends CalculationLocale
                 if (isset(self::EXCEL_CONSTANTS[strtoupper($token ?? '')])) {
                     $excelConstant = strtoupper("$token");
                     $stack->push('Constant Value', self::EXCEL_CONSTANTS[$excelConstant]);
-                    if (isset($storeKey)) {
-                        $branchStore[$storeKey] = self::EXCEL_CONSTANTS[$excelConstant];
-                    }
                     $this->debugLog->writeDebugLog('Evaluating Constant %s as %s', $excelConstant, $this->showTypeDetails(self::EXCEL_CONSTANTS[$excelConstant]));
                 } elseif ((is_numeric($token)) || ($token === null) || (is_bool($token)) || ($token == '') || ($token[0] == self::FORMULA_STRING_QUOTE) || ($token[0] == '#')) {
-                    /** @var array{type: string, reference: ?string} $tokenData */
-                    $stack->push($tokenData['type'], $token, $tokenData['reference']);
-                    if (isset($storeKey)) {
-                        $branchStore[$storeKey] = $token;
-                    }
+                    /** @var array{type: string, reference: ?string, quotedMask?: mixed} $tokenData */
+                    $tokenQuotedMask = $tokenData['quotedMask'] ?? (
+                        (is_string($token) && str_starts_with($token, self::FORMULA_STRING_QUOTE) && Information\ErrorValue::isError(self::unwrapResult($token), true))
+                            ? true
+                            : null
+                    );
+                    $stack->push($tokenData['type'], $token, $tokenData['reference'], $tokenQuotedMask);
                 } elseif (preg_match('/^' . self::CALCULATION_REGEXP_DEFINEDNAME . '$/miu', $token, $matches)) {
                     // if the token is a named range or formula, evaluate it and push the result onto the stack
                     $definedName = $matches[6];
@@ -2467,14 +2814,25 @@ class Calculation extends CalculationLocale
                         $stack->push('Error', $result, null);
                         $this->debugLog->writeDebugLog("Error $result");
                     } else {
-                        $result = $this->evaluateDefinedName($cell, $namedRange, $pCellWorksheet, $stack, $specifiedWorksheet !== '');
-                    }
-
-                    if (isset($storeKey)) {
-                        $branchStore[$storeKey] = $result;
+                        if ($originalCoordinate !== null) {
+                            $cell = $pCellWorksheet->getCell($originalCoordinate);
+                        }
+                        $this->evaluateDefinedName($cell, $namedRange, $pCellWorksheet, $stack, $specifiedWorksheet !== '');
                     }
                 } else {
                     return $this->raiseFormulaError("undefined name '$token'");
+                }
+            }
+
+            if (isset($storeKey)) {
+                $lastStackItem = $stack->last();
+                if ($lastStackItem !== null) {
+                    $storeVal = self::unwrapResult($lastStackItem['value']);
+                    if (($lastStackItem['quotedMask'] ?? null) === true && is_string($storeVal) && Information\ErrorValue::isError($storeVal, true)) {
+                        $storeVal = self::FORMULA_STRING_QUOTE . $storeVal . self::FORMULA_STRING_QUOTE;
+                    }
+                    $branchStore[$storeKey] = $storeVal;
+                    unset($branchDecisionCache[$storeKey]);
                 }
             }
         }
@@ -2482,11 +2840,13 @@ class Calculation extends CalculationLocale
         if ($stack->count() != 1) {
             return $this->raiseFormulaError('internal error');
         }
-        /** @var array<string, array<int, mixed>|false|string> */
+        /** @var array<string, mixed> $output */
         $output = $stack->pop();
-        $output = $output['value'];
+        $this->lastResultQuotedMask = $output['quotedMask'] ?? null;
+        /** @var array<int, mixed>|false|string $outputVal */
+        $outputVal = $output['value'];
 
-        return $output;
+        return $outputVal;
     }
 
     private function validateBinaryOperand(mixed &$operand, Stack &$stack): bool
@@ -2976,19 +3336,48 @@ class Calculation extends CalculationLocale
      *
      * @param mixed[] $args Evaluated arguments, in order
      * @param array<int, ?string> $argReferences Reference (if any) of each argument, keyed by position
+     * @param array<int, ?string> $argTypes Stack token type (if any) of each argument, keyed by position
      */
-    private static function referenceReturnedByFunction(string $functionName, array $args, array $argReferences): ?string
+    private static function referenceReturnedByFunction(string $functionName, array $args, array $argReferences, array $argTypes = [], ?Worksheet $worksheet = null): ?string
     {
         $args = array_values($args);
         if ($functionName === 'CHOOSE') {
             $index = $args[0] ?? null;
-            if (is_numeric($index) && (int) $index >= 1) {
-                return $argReferences[(int) $index] ?? null;
+            if (is_numeric($index)) {
+                $floatIndex = floor((float) $index);
+                if (is_finite($floatIndex) && $floatIndex >= 1.0 && $floatIndex < 9223372036854775808.0) {
+                    return $argReferences[(int) $floatIndex] ?? null;
+                }
             }
         } elseif ($functionName === 'IF') {
             $condition = $args[0] ?? null;
-            if (is_bool($condition) || is_int($condition) || is_float($condition)) {
-                return $argReferences[$condition ? 1 : 2] ?? null;
+            if (!is_array($condition) || self::countUpToTwoElements($condition) <= 1) {
+                $coerced = Logical\Conditional::coerceCondition($condition);
+                if (is_bool($coerced)) {
+                    $branchIndex = $coerced ? 1 : 2;
+                    $branchType = $argTypes[$branchIndex] ?? null;
+                    $branchReference = $argReferences[$branchIndex] ?? null;
+                    if (
+                        !is_bool($condition)
+                        && !is_int($condition)
+                        && !is_float($condition)
+                    ) {
+                        if (in_array($branchType, ['Constant', 'Empty Argument'], true)) {
+                            return null;
+                        }
+                        if ($branchReference !== null) {
+                            $upperRef = strtoupper($branchReference);
+                            if (
+                                in_array($upperRef, ['TRUE', 'FALSE'], true)
+                                || ($upperRef === 'NULL' && ($worksheet === null || DefinedName::resolveName('NULL', $worksheet) === null))
+                            ) {
+                                return null;
+                            }
+                        }
+                    }
+
+                    return $branchReference;
+                }
             }
         } elseif ($functionName === 'INDEX') {
             return self::indexReference($args, $argReferences[0] ?? null);
@@ -3001,6 +3390,15 @@ class Calculation extends CalculationLocale
     private static function indexReference(array $args, ?string $reference): ?string
     {
         if ($reference === null || !preg_match('/^(.*!)?\$?([A-Z]{1,3})\$?(\d+)(?::\$?([A-Z]{1,3})\$?(\d+))?$/i', $reference, $m)) {
+            return null;
+        }
+        if (
+            array_key_exists(3, $args)
+            && (
+                (is_array($args[3]) && self::countUpToTwoElements($args[3]) > 1)
+                || !self::isValidSingleIndexArea(Functions::flattenSingleValue($args[3]))
+            )
+        ) {
             return null;
         }
         $row = $args[1] ?? 0;
@@ -3113,6 +3511,7 @@ class Calculation extends CalculationLocale
         $this->debugLog->writeDebugLog('Value adjusted for relative references is %s', $definedNameValue);
 
         $recursiveCalculator = new self($this->spreadsheet);
+        $recursiveCalculator->persistQuotedMaskCache = false;
         $recursiveCalculator->getDebugLog()->setWriteDebugLog($this->getDebugLog()->getWriteDebugLog());
         $recursiveCalculator->getDebugLog()->setEchoDebugLog($this->getDebugLog()->getEchoDebugLog());
         $result = $recursiveCalculator->calculateFormulaValue($definedNameValue, $recursiveCalculationCellAddress, $recursiveCalculationCell, true);
@@ -3126,9 +3525,9 @@ class Calculation extends CalculationLocale
         $y = $namedRange->getWorksheet()?->getTitle();
         $x = $namedRange->getLocalOnly();
         if ($x && $y !== null) {
-            $stack->push('Defined Name', $result, "'$y'!" . $namedRange->getName());
+            $stack->push('Defined Name', $result, "'$y'!" . $namedRange->getName(), $recursiveCalculator->lastResultQuotedMask);
         } else {
-            $stack->push('Defined Name', $result, $namedRange->getName());
+            $stack->push('Defined Name', $result, $namedRange->getName(), $recursiveCalculator->lastResultQuotedMask);
         }
 
         return $result;
@@ -3186,5 +3585,1812 @@ class Calculation extends CalculationLocale
     public function getSpreadsheet(): ?Spreadsheet
     {
         return $this->spreadsheet;
+    }
+
+    private static function findFirstUnquotedError(mixed $value, mixed $quotedMask): ?string
+    {
+        if ($quotedMask === true) {
+            return null;
+        }
+        if (is_array($value)) {
+            $maskIsArray = is_array($quotedMask);
+            $maskValues = $maskIsArray ? array_values($quotedMask) : [];
+            $pos = 0;
+            foreach ($value as $key => $elem) {
+                $elemMask = null;
+                if ($maskIsArray) {
+                    $elemMask = array_key_exists($key, $quotedMask)
+                        ? $quotedMask[$key]
+                        : ($maskValues[$pos] ?? null);
+                }
+                $err = self::findFirstUnquotedError($elem, $elemMask);
+                if ($err !== null) {
+                    return $err;
+                }
+                ++$pos;
+            }
+
+            return null;
+        }
+        if (
+            is_string($value)
+            && !str_starts_with($value, self::FORMULA_STRING_QUOTE)
+            && Information\ErrorValue::isError($value, true)
+        ) {
+            return $value;
+        }
+
+        return null;
+    }
+
+    private static function maskHasQuoted(mixed $mask): bool
+    {
+        if ($mask === true) {
+            return true;
+        }
+        if (is_array($mask)) {
+            foreach ($mask as $elem) {
+                if (self::maskHasQuoted($elem)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static function valueHasErrorString(mixed $value): bool
+    {
+        if (is_array($value)) {
+            foreach ($value as $elem) {
+                if (self::valueHasErrorString($elem)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        if (is_string($value)) {
+            if ($value === '' || ($value[0] !== '#' && !str_starts_with($value, '"#'))) {
+                return false;
+            }
+            $unwrapped = self::unwrapResult($value);
+
+            return is_string($unwrapped) && Information\ErrorValue::isError($unwrapped, true);
+        }
+
+        return false;
+    }
+
+    /** @internal */
+    public function getQuotedMaskCacheEntry(string $key): mixed
+    {
+        $owner = ($this->spreadsheet !== null) ? self::getInstance($this->spreadsheet) : $this;
+
+        return $owner->quotedMaskCache[$key] ?? null;
+    }
+
+    /** @internal */
+    public function setCellSpillState(Cell $cell, bool $spilled): void
+    {
+        $owner = ($this->spreadsheet !== null) ? self::getInstance($this->spreadsheet) : $this;
+        $key = $cell->getWorksheet()->getTitle() . '!' . strtoupper($cell->getCoordinate());
+        if ($spilled) {
+            $owner->spilledErrorCells[$key] = true;
+        } else {
+            unset($owner->spilledErrorCells[$key]);
+        }
+    }
+
+    private function isCellSpillError(string $key): bool
+    {
+        $owner = ($this->spreadsheet !== null) ? self::getInstance($this->spreadsheet) : $this;
+
+        return isset($owner->spilledErrorCells[$key]);
+    }
+
+    /**
+     * Prepare a cached quoted-mask entry once before spilling so per-cell checks run in O(1).
+     *
+     * @internal
+     *
+     * @return array{0: string, 1: mixed, 2: int, 3: int}|bool
+     */
+    public static function prepareSpillMask(mixed $mask): array|bool
+    {
+        if ($mask === true) {
+            return true;
+        }
+        if (!is_array($mask)) {
+            return false;
+        }
+
+        return self::normalizeGrid($mask);
+    }
+
+    /**
+     * @internal
+     *
+     * @param array{0: string, 1: mixed, 2: int, 3: int}|bool $preparedMask
+     */
+    public static function isPreparedMaskQuotedAt(array|bool $preparedMask, int $rowIdx, int $colIdx): bool
+    {
+        if (is_bool($preparedMask)) {
+            return $preparedMask;
+        }
+
+        return self::gridElementAt($preparedMask, $rowIdx, $colIdx, false) === true;
+    }
+
+    /**
+     * Propagate unquoted Excel error strings passed to PHP function parameters strictly typed as `array`,
+     * wrap non-error scalar values into 1-element arrays (or return #VALUE! for database ranges),
+     * preventing uncaught TypeError exceptions and maintaining branch-pruning parity.
+     *
+     * @param mixed[] $args
+     * @param array<int, mixed> $argQuotedMasks
+     */
+    private static function prepareRequiredArrayParams(mixed $functionCall, array &$args, array $argQuotedMasks): ?string
+    {
+        if (
+            !is_array($functionCall)
+            || count($functionCall) !== 2
+            || !is_string($functionCall[0] ?? null)
+            || !is_string($functionCall[1] ?? null)
+        ) {
+            return null;
+        }
+        $key = $functionCall[0] . '::' . $functionCall[1];
+        if (!array_key_exists($key, self::$functionArrayParamCache)) {
+            $indices = [];
+
+            try {
+                $ref = new ReflectionMethod($functionCall[0], $functionCall[1]);
+                foreach ($ref->getParameters() as $idx => $param) {
+                    if ($param->isVariadic()) {
+                        continue;
+                    }
+                    $type = $param->getType();
+                    if ($type instanceof ReflectionNamedType && $type->getName() === 'array') {
+                        $indices[] = [$idx, $type->allowsNull()];
+                    }
+                }
+            } catch (ReflectionException) {
+                // Leave empty when reflection fails
+            }
+            self::$functionArrayParamCache[$key] = $indices;
+        }
+
+        $requiredIndices = self::$functionArrayParamCache[$key];
+        if ($requiredIndices === []) {
+            return null;
+        }
+
+        $isDatabaseFn = is_a($functionCall[0], Database\DatabaseAbstract::class, true);
+        $argKeys = array_keys($args);
+        foreach ($requiredIndices as [$idx, $allowsNull]) {
+            if (!array_key_exists($idx, $argKeys)) {
+                continue;
+            }
+            $argKey = $argKeys[$idx];
+            $val = $args[$argKey];
+            if (is_array($val)) {
+                if ($isDatabaseFn && (count($val) < 2 || !is_array(reset($val)))) {
+                    $err = self::findFirstUnquotedError($val, $argQuotedMasks[$idx] ?? null);
+
+                    return $err ?? ExcelError::VALUE();
+                }
+
+                continue;
+            }
+            if (
+                is_string($val)
+                && Information\ErrorValue::isError($val, true)
+                && self::firstLeafQuotedMask($argQuotedMasks[$idx] ?? null) !== true
+            ) {
+                return $val;
+            }
+            if ($allowsNull && $val === null) {
+                continue;
+            }
+            if ($isDatabaseFn) {
+                return ExcelError::VALUE();
+            }
+            $args[$argKey] = [$val];
+        }
+
+        return null;
+    }
+
+    /**
+     * Find the first unquoted scalar Excel error in evaluated function arguments.
+     *
+     * @param mixed[] $args
+     * @param array<int, mixed> $argQuotedMasks
+     */
+    private static function findUnquotedScalarErrorInArgs(array $args, array $argQuotedMasks): ?string
+    {
+        $orderedArgs = array_values($args);
+        foreach ($orderedArgs as $idx => $val) {
+            if (
+                is_string($val)
+                && Information\ErrorValue::isError($val, true)
+                && self::firstLeafQuotedMask($argQuotedMasks[$idx] ?? null) !== true
+            ) {
+                return $val;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Find the first unquoted Excel error anywhere inside scalar or array function arguments.
+     *
+     * @param mixed[] $args
+     * @param array<int, mixed> $argQuotedMasks
+     */
+    private static function findFirstUnquotedErrorInArgs(array $args, array $argQuotedMasks): ?string
+    {
+        $orderedArgs = array_values($args);
+        foreach ($orderedArgs as $idx => $val) {
+            if ($val instanceof Cell) {
+                continue;
+            }
+            $err = self::findFirstUnquotedError($val, $argQuotedMasks[$idx] ?? null);
+            if ($err !== null) {
+                return $err;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Replace quoted error-shaped strings with harmless non-numeric text placeholders so financial
+     * functions (NPV, MIRR, IRR) ignore them identically to ordinary text while preserving exact
+     * rate-vs-value validation order for genuine unquoted errors.
+     *
+     * @param mixed[] $args
+     * @param array<int, mixed> $argQuotedMasks
+     *
+     * @return mixed[]
+     */
+    private static function replaceQuotedErrorStringsWithPlaceholder(array $args, array $argQuotedMasks): array
+    {
+        $out = [];
+        $idx = 0;
+        foreach ($args as $key => $val) {
+            $mask = $argQuotedMasks[$idx] ?? null;
+            $out[$key] = self::maskHasQuoted($mask)
+                ? self::replaceQuotedErrorsInValue($val, $mask)
+                : $val;
+            ++$idx;
+        }
+
+        return $out;
+    }
+
+    private static function replaceQuotedErrorsInValue(mixed $value, mixed $mask): mixed
+    {
+        if (is_array($value)) {
+            $res = [];
+            $maskIsArray = is_array($mask);
+            $maskArr = $maskIsArray ? array_values($mask) : [];
+            $i = 0;
+            foreach ($value as $k => $item) {
+                $itemMask = $maskIsArray
+                    ? (array_key_exists($k, $mask) ? $mask[$k] : ($maskArr[$i] ?? null))
+                    : $mask;
+                $res[$k] = self::replaceQuotedErrorsInValue($item, $itemMask);
+                ++$i;
+            }
+
+            return $res;
+        }
+        if ($mask === true && is_string($value) && Information\ErrorValue::isError($value, true)) {
+            return '__QUOTED_TEXT__';
+        }
+
+        return $value;
+    }
+
+    /**
+     * Evaluate text functions with provenance awareness when at least one argument contains
+     * a quoted error-shaped string (e.g. SUBSTITUTE(TRUE,"T","#N/A"), TEXTJOIN(" ",TRUE,"A","#N/A","Z"),
+     * REPT("#N/A",2), CONCAT("a","#N/A","b"), LEFT("#REF!",2), LOWER("#REF!")).
+     *
+     * @param mixed[] $args
+     * @param array<int, mixed> $argQuotedMasks
+     */
+    private function evaluateQuotedTextFunction(
+        string $functionName,
+        callable $functionCall,
+        array $args,
+        array $argQuotedMasks
+    ): mixed {
+        $orderedArgs = array_values($args);
+        if ($functionName === 'CONCATENATE') {
+            [$checkArgs, $checkMasks] = $this->intersectConcatenateArgsForValueMode($orderedArgs, $argQuotedMasks);
+            $unquotedArgError = self::findFirstUnquotedErrorInArgs($checkArgs, $checkMasks);
+            if ($unquotedArgError !== null) {
+                return $unquotedArgError;
+            }
+            TextData\Helpers::setAllowErrorStringsAsText(true);
+
+            try {
+                return call_user_func_array($functionCall, $args);
+            } finally {
+                TextData\Helpers::setAllowErrorStringsAsText(false);
+            }
+        }
+        if ($functionName === 'TEXTBEFORE' || $functionName === 'TEXTAFTER') {
+            $delimErr = self::findFirstUnquotedError($orderedArgs[1] ?? null, $argQuotedMasks[1] ?? null);
+            $unquotedArgError = $delimErr;
+            if ($unquotedArgError === null) {
+                foreach ($orderedArgs as $idx => $val) {
+                    if ($idx === 1 || $idx === 5 || $val instanceof Cell) {
+                        continue;
+                    }
+                    $err = self::findFirstUnquotedError($val, $argQuotedMasks[$idx] ?? null);
+                    if ($err !== null) {
+                        $unquotedArgError = $err;
+
+                        break;
+                    }
+                }
+            }
+            if ($unquotedArgError === null) {
+                TextData\Helpers::setAllowErrorStringsAsText(true);
+
+                try {
+                    return call_user_func_array($functionCall, $args);
+                } finally {
+                    TextData\Helpers::setAllowErrorStringsAsText(false);
+                }
+            }
+            if ($delimErr !== null) {
+                return $delimErr;
+            }
+            $hasBroadcastArray = false;
+            foreach ($orderedArgs as $idx => $val) {
+                if ($idx !== 1 && is_array($val)) {
+                    $hasBroadcastArray = true;
+
+                    break;
+                }
+            }
+            if (!$hasBroadcastArray) {
+                return $unquotedArgError;
+            }
+
+            return self::evaluateMixedQuotedTextFunction($functionName, $functionCall, $orderedArgs, $argQuotedMasks);
+        }
+
+        $unquotedArgError = self::findFirstUnquotedErrorInArgs($orderedArgs, $argQuotedMasks);
+        if ($unquotedArgError === null) {
+            TextData\Helpers::setAllowErrorStringsAsText(true);
+
+            try {
+                return call_user_func_array($functionCall, $args);
+            } finally {
+                TextData\Helpers::setAllowErrorStringsAsText(false);
+            }
+        }
+
+        if ($functionName === 'CONCAT') {
+            return $unquotedArgError;
+        }
+        if ($functionName === 'TEXTJOIN') {
+            $itemCount = count($orderedArgs);
+            for ($idx = 2; $idx < $itemCount; ++$idx) {
+                $itemErr = self::findFirstUnquotedError($orderedArgs[$idx], $argQuotedMasks[$idx] ?? null);
+                if ($itemErr !== null) {
+                    return $itemErr;
+                }
+            }
+            if (!is_array($orderedArgs[0] ?? null) && !is_array($orderedArgs[1] ?? null)) {
+                return $unquotedArgError;
+            }
+
+            return self::evaluateMixedQuotedTextFunction($functionName, $functionCall, $orderedArgs, $argQuotedMasks);
+        }
+
+        $hasArrayArg = false;
+        foreach ($orderedArgs as $val) {
+            if (is_array($val)) {
+                $hasArrayArg = true;
+
+                break;
+            }
+        }
+        if (!$hasArrayArg) {
+            return $unquotedArgError;
+        }
+
+        return self::evaluateMixedQuotedTextFunction($functionName, $functionCall, $orderedArgs, $argQuotedMasks);
+    }
+
+    /**
+     * Reduce CONCATENATE cell-range arguments via implicit intersection in RETURN_ARRAY_AS_VALUE mode
+     * (matching Concatenate::actualCONCATENATE()) along with their quotedMask entries.
+     *
+     * @param array<int, mixed> $orderedArgs
+     * @param array<int, mixed> $argQuotedMasks
+     *
+     * @return array{0: array<int, mixed>, 1: array<int, mixed>}
+     */
+    private function intersectConcatenateArgsForValueMode(array $orderedArgs, array $argQuotedMasks): array
+    {
+        $count = count($orderedArgs);
+        if ($count === 0 || !($orderedArgs[$count - 1] instanceof Cell)) {
+            return [$orderedArgs, $argQuotedMasks];
+        }
+        $cell = $orderedArgs[$count - 1];
+        $argsOnly = array_slice($orderedArgs, 0, -1);
+        if (
+            $this->getInstanceArrayReturnType() !== self::RETURN_ARRAY_AS_VALUE
+            || Functions::getCompatibilityMode() === Functions::COMPATIBILITY_GNUMERIC
+        ) {
+            return [$argsOnly, $argQuotedMasks];
+        }
+        $outArgs = [];
+        $outMasks = [];
+        $ourRow = $cell->getRow();
+        foreach ($argsOnly as $idx => $argVal) {
+            $mask = $argQuotedMasks[$idx] ?? null;
+            if (is_array($argVal)) {
+                $range = Functions::convertArrayToCellRange($argVal);
+                if ($range !== '' && preg_match('/^([a-z]{1,3})([0-9]{1,7}):([a-z]{1,3})([0-9]{1,7})$/i', $range, $m) === 1) {
+                    $firstRow = (int) $m[2];
+                    $lastRow = (int) $m[4];
+                    if ($ourRow < $firstRow || $ourRow > $lastRow || strcasecmp($m[1], $m[3]) !== 0) {
+                        $outArgs[$idx] = ExcelError::VALUE();
+                        $outMasks[$idx] = null;
+
+                        continue;
+                    }
+                    $colKey = $m[1];
+                    $rowArr = $argVal[$ourRow] ?? null;
+                    $elemVal = (is_array($rowArr) && array_key_exists($colKey, $rowArr)) ? $rowArr[$colKey] : null;
+                    while (is_array($elemVal)) {
+                        $elemVal = array_shift($elemVal);
+                    }
+                    $elemMask = null;
+                    if ($mask === true) {
+                        $elemMask = true;
+                    } elseif (is_array($mask) && isset($mask[$ourRow]) && is_array($mask[$ourRow]) && array_key_exists($colKey, $mask[$ourRow])) {
+                        $elemMask = $mask[$ourRow][$colKey];
+                    }
+                    $outArgs[$idx] = $elemVal;
+                    $outMasks[$idx] = $elemMask;
+
+                    continue;
+                }
+            }
+            $outArgs[$idx] = $argVal;
+            $outMasks[$idx] = $mask;
+        }
+
+        return [$outArgs, $outMasks];
+    }
+
+    /**
+     * Element-wise evaluation for text functions whose array arguments mix quoted error literals
+     * with genuine unquoted Excel errors.
+     *
+     * @param array<int, mixed> $orderedArgs
+     * @param array<int, mixed> $argQuotedMasks
+     *
+     * @return mixed[]
+     */
+    private static function evaluateMixedQuotedTextFunction(
+        string $functionName,
+        callable $functionCall,
+        array $orderedArgs,
+        array $argQuotedMasks
+    ): array {
+        $isBeforeAfter = $functionName === 'TEXTBEFORE' || $functionName === 'TEXTAFTER';
+        $broadcastCount = ($functionName === 'TEXTJOIN') ? min(2, count($orderedArgs)) : count($orderedArgs);
+        $normArgs = [];
+        $normMasks = [];
+        $rows = 1;
+        $cols = 1;
+        $is1dOnly = true;
+        for ($idx = 0; $idx < $broadcastCount; ++$idx) {
+            if ($isBeforeAfter && $idx === 1) {
+                continue;
+            }
+            $norm = self::normalizeGrid($orderedArgs[$idx]);
+            if ($norm[0] === '2d') {
+                $is1dOnly = false;
+            }
+            $normArgs[$idx] = $norm;
+            $normMasks[$idx] = self::normalizeGrid($argQuotedMasks[$idx] ?? null);
+            $rows = max($rows, $norm[2]);
+            $cols = max($cols, $norm[3]);
+        }
+        $tailArgs = array_slice($orderedArgs, $broadcastCount);
+        $oobSentinel = "\x00__PHPSPREADSHEET_OOB__\x00";
+        $result = [];
+
+        TextData\Helpers::setAllowErrorStringsAsText(true);
+
+        try {
+            for ($r = 0; $r < $rows; ++$r) {
+                $rowResult = [];
+                for ($c = 0; $c < $cols; ++$c) {
+                    $elemArgs = [];
+                    $cellError = null;
+                    for ($idx = 0; $idx < $broadcastCount; ++$idx) {
+                        if ($isBeforeAfter && $idx === 1) {
+                            $elemArgs[] = $orderedArgs[1];
+
+                            continue;
+                        }
+                        $elemVal = self::gridElementAt($normArgs[$idx], $r, $c, $oobSentinel);
+                        if ($elemVal === $oobSentinel) {
+                            $cellError = ExcelError::NA();
+
+                            break;
+                        }
+                        $elemQuoted = self::gridElementAt($normMasks[$idx], $r, $c, false) === true;
+                        if (!($isBeforeAfter && $idx === 5) && !$elemQuoted && is_string($elemVal) && Information\ErrorValue::isError($elemVal, true)) {
+                            $cellError = $elemVal;
+
+                            break;
+                        }
+                        $elemArgs[] = $elemVal;
+                    }
+                    if ($cellError !== null) {
+                        $rowResult[$c] = $cellError;
+                    } else {
+                        $rowResult[$c] = call_user_func_array($functionCall, array_merge($elemArgs, $tailArgs));
+                    }
+                }
+                $result[$r] = $rowResult;
+            }
+        } finally {
+            TextData\Helpers::setAllowErrorStringsAsText(false);
+        }
+
+        return $is1dOnly ? $result[0] : $result;
+    }
+
+    private function setQuotedMaskCacheEntry(string $key, mixed $mask): void
+    {
+        if (!$this->persistQuotedMaskCache) {
+            return;
+        }
+        $owner = ($this->spreadsheet !== null) ? self::getInstance($this->spreadsheet) : $this;
+        if ($mask !== null) {
+            $owner->quotedMaskCache[$key] = $mask;
+        } else {
+            unset($owner->quotedMaskCache[$key]);
+        }
+        unset($owner->spilledErrorCells[$key]);
+    }
+
+    private static function firstLeafQuotedMask(mixed $mask): ?bool
+    {
+        while (is_array($mask)) {
+            if ($mask === []) {
+                return null;
+            }
+            $mask = array_shift($mask);
+        }
+
+        return $mask === true ? true : null;
+    }
+
+    private function extractSingleCellQuotedMask(Worksheet $sheet, string $cellRef): mixed
+    {
+        $coord = str_replace('$', '', $cellRef);
+        if (str_contains($coord, '!')) {
+            [, $coord] = Worksheet::extractSheetTitle($coord, true, true);
+            $coord = str_replace('$', '', (string) $coord);
+        }
+        if ($coord === '' || !$sheet->cellExists($coord)) {
+            return null;
+        }
+        $targetCell = $sheet->getCell($coord);
+        $dataType = $targetCell->getDataType();
+        if (in_array($dataType, [DataType::TYPE_STRING, DataType::TYPE_STRING2, DataType::TYPE_INLINE], true)) {
+            return true;
+        }
+        if ($dataType === DataType::TYPE_FORMULA) {
+            $key = $sheet->getTitle() . '!' . strtoupper($coord);
+            if ($this->isCellSpillError($key)) {
+                return null;
+            }
+
+            return $this->getQuotedMaskCacheEntry($key);
+        }
+
+        return null;
+    }
+
+    /**
+     * @param mixed[] $rangeValues
+     *
+     * @return ?array<int|string, mixed>
+     */
+    private function extractRangeQuotedMask(array $rangeValues, Worksheet $sheet): ?array
+    {
+        $maskGrid = [];
+        $hasQuoted = false;
+        foreach ($rangeValues as $rKey => $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $rowMask = [];
+            foreach ($row as $cKey => $val) {
+                $isQuoted = false;
+                if (is_string($val) && Information\ErrorValue::isError(self::unwrapResult($val), true)) {
+                    $coord = (string) $cKey . (string) $rKey;
+                    if ($sheet->cellExists($coord)) {
+                        $targetCell = $sheet->getCell($coord);
+                        $dataType = $targetCell->getDataType();
+                        if (in_array($dataType, [DataType::TYPE_STRING, DataType::TYPE_STRING2, DataType::TYPE_INLINE], true)) {
+                            $isQuoted = true;
+                        } elseif ($dataType === DataType::TYPE_FORMULA) {
+                            $key = $sheet->getTitle() . '!' . strtoupper($coord);
+                            $isQuoted = !$this->isCellSpillError($key)
+                                && self::firstLeafQuotedMask($this->getQuotedMaskCacheEntry($key)) === true;
+                        }
+                    }
+                }
+                $rowMask[$cKey] = $isQuoted;
+                if ($isQuoted) {
+                    $hasQuoted = true;
+                }
+            }
+            $maskGrid[$rKey] = $rowMask;
+        }
+
+        return $hasQuoted ? $maskGrid : null;
+    }
+
+    private static function sanitizeQuotedErrorCondition(mixed $value, mixed $quotedMask): mixed
+    {
+        if (!self::maskHasQuoted($quotedMask)) {
+            return $value;
+        }
+        if (is_array($value)) {
+            $maskIsArray = is_array($quotedMask);
+            $maskValues = $maskIsArray ? array_values($quotedMask) : [];
+            $sanitized = [];
+            $pos = 0;
+            foreach ($value as $key => $elem) {
+                $elemMask = $quotedMask === true
+                    ? true
+                    : ($maskIsArray ? (array_key_exists($key, $quotedMask) ? $quotedMask[$key] : ($maskValues[$pos] ?? null)) : null);
+                $sanitized[$key] = self::sanitizeQuotedErrorCondition($elem, $elemMask);
+                ++$pos;
+            }
+
+            return $sanitized;
+        }
+        if ($quotedMask === true && is_string($value) && Information\ErrorValue::isError($value, true)) {
+            return self::FORMULA_STRING_QUOTE . $value . self::FORMULA_STRING_QUOTE;
+        }
+
+        return $value;
+    }
+
+    /**
+     * Pre-normalize a scalar, 1D, or 2D array into an O(1)-indexable grid tuple:
+     * [kind ('scalar'|'1d'|'2d'), data, rowCount, colCount].
+     *
+     * @return array{0: string, 1: mixed, 2: int, 3: int}
+     */
+    private static function normalizeGrid(mixed $value): array
+    {
+        if (!is_array($value) || $value === []) {
+            return ['scalar', $value, 1, 1];
+        }
+        $rows = array_values($value);
+        $hasArrayRow = false;
+        foreach ($rows as $row) {
+            if (is_array($row)) {
+                $hasArrayRow = true;
+
+                break;
+            }
+        }
+        if (!$hasArrayRow) {
+            return ['1d', $rows, 1, count($rows)];
+        }
+        $grid = [];
+        $maxCols = 0;
+        foreach ($rows as $row) {
+            if (is_array($row)) {
+                $cols = array_values($row);
+                $grid[] = $cols;
+                $colCount = count($cols);
+                if ($colCount > $maxCols) {
+                    $maxCols = $colCount;
+                }
+            } else {
+                $grid[] = $row;
+            }
+        }
+
+        return ['2d', $grid, count($grid), $maxCols];
+    }
+
+    /**
+     * Normalize an ArrayEnabled broadcast argument where flat 1D arrays are N×1 column vectors
+     * (matching ArrayArgumentHelper::rows() / columns()).
+     *
+     * @return array{0: string, 1: mixed, 2: int, 3: int}
+     */
+    private static function normalizeBroadcastGrid(mixed $value): array
+    {
+        if (is_array($value) && $value !== [] && !is_array(reset($value))) {
+            $hasArray = false;
+            foreach ($value as $elem) {
+                if (is_array($elem)) {
+                    $hasArray = true;
+
+                    break;
+                }
+            }
+            if (!$hasArray) {
+                $colGrid = [];
+                foreach ($value as $elem) {
+                    $colGrid[] = [$elem];
+                }
+
+                return ['2d', $colGrid, count($colGrid), 1];
+            }
+        }
+
+        return self::normalizeGrid($value);
+    }
+
+    private static function fillMaskForShape(mixed $value, bool $flag): mixed
+    {
+        if (!is_array($value)) {
+            return $flag;
+        }
+        $mask = [];
+        foreach ($value as $k => $v) {
+            $mask[$k] = is_array($v) ? self::fillMaskForShape($v, $flag) : $flag;
+        }
+
+        return $mask;
+    }
+
+    /**
+     * O(1) indexed lookup matching Conditional::matrixElementAt() broadcasting semantics.
+     *
+     * @param array{0: string, 1: mixed, 2: int, 3: int} $norm
+     */
+    private static function gridElementAt(array $norm, int $rowIdx, int $colIdx, mixed $outOfBounds): mixed
+    {
+        [$kind, $data, $rowCount, $colCount] = $norm;
+        if ($kind === 'scalar') {
+            return $data;
+        }
+        if ($kind === '1d') {
+            /** @var array<int, mixed> $data */
+            $c = ($colCount === 1) ? 0 : $colIdx;
+
+            return array_key_exists($c, $data) ? $data[$c] : $outOfBounds;
+        }
+        /** @var array<int, mixed> $data */
+        $r = ($rowCount === 1) ? 0 : $rowIdx;
+        if (!array_key_exists($r, $data)) {
+            return $outOfBounds;
+        }
+        $row = $data[$r];
+        if (!is_array($row)) {
+            return ($colIdx >= 0 && $colIdx < $colCount) ? $row : $outOfBounds;
+        }
+        $c = ($colCount === 1) ? 0 : $colIdx;
+
+        return array_key_exists($c, $row) ? $row[$c] : $outOfBounds;
+    }
+
+    /**
+     * Flatten a quotedMask to align 1-to-1 with Functions::flattenArray($value).
+     *
+     * @return array<int, bool>
+     */
+    private static function flattenMaskToMatchArray(mixed $value, mixed $mask): array
+    {
+        if (!is_array($value)) {
+            return [$mask === true];
+        }
+        $maskIsArray = is_array($mask);
+        $maskValues = $maskIsArray ? array_values($mask) : [];
+        $flat = [];
+        $pos = 0;
+        foreach ($value as $key => $elem) {
+            $elemMask = $mask === true
+                ? true
+                : ($maskIsArray ? (array_key_exists($key, $mask) ? $mask[$key] : ($maskValues[$pos] ?? null)) : null);
+            if (is_array($elem)) {
+                foreach (self::flattenMaskToMatchArray($elem, $elemMask) as $leafMask) {
+                    $flat[] = $leafMask;
+                }
+            } else {
+                $flat[] = ($elemMask === true);
+            }
+            ++$pos;
+        }
+
+        return $flat;
+    }
+
+    /**
+     * Check whether CONCAT/CONCATENATE/TEXTJOIN exceeded DataType::MAX_STRING_LENGTH.
+     *
+     * @param array<int, mixed> $orderedArgs
+     */
+    private static function concatResultExceededMaxLength(string $functionName, array $orderedArgs): bool
+    {
+        if ($functionName === 'TEXTJOIN') {
+            $delimiter = TextData\Helpers::extractString(Functions::flattenSingleValue($orderedArgs[0] ?? ''));
+            $ignoreEmpty = (bool) (Functions::flattenSingleValue($orderedArgs[1] ?? true) ?? true);
+            $items = Functions::flattenArray(array_slice($orderedArgs, 2));
+            $total = 0;
+            $count = 0;
+            $delimLen = StringHelper::countCharacters($delimiter);
+            foreach ($items as $item) {
+                if ($ignoreEmpty && ((is_string($item) && trim($item) === '') || $item === null)) {
+                    continue;
+                }
+                $str = TextData\Helpers::extractString($item);
+                if ($ignoreEmpty && $str === '') {
+                    continue;
+                }
+                if ($count > 0) {
+                    $total += $delimLen;
+                }
+                $total += StringHelper::countCharacters($str);
+                ++$count;
+                if ($total > DataType::MAX_STRING_LENGTH) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        if ($functionName === 'CONCATENATE') {
+            $normArgs = [];
+            $rows = 1;
+            $cols = 1;
+            foreach ($orderedArgs as $argVal) {
+                if ($argVal instanceof Cell) {
+                    continue;
+                }
+                $norm = self::normalizeGrid($argVal);
+                $normArgs[] = $norm;
+                $rows = max($rows, $norm[2]);
+                $cols = max($cols, $norm[3]);
+            }
+            for ($r = 0; $r < $rows; ++$r) {
+                for ($c = 0; $c < $cols; ++$c) {
+                    $total = 0;
+                    foreach ($normArgs as $norm) {
+                        $elem = self::gridElementAt($norm, $r, $c, '');
+                        $total += StringHelper::countCharacters(TextData\Helpers::extractString($elem));
+                        if ($total > DataType::MAX_STRING_LENGTH) {
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            return false;
+        }
+        $items = Functions::flattenArray($orderedArgs);
+        $total = 0;
+        foreach ($items as $item) {
+            $total += StringHelper::countCharacters(TextData\Helpers::extractString($item));
+            if ($total > DataType::MAX_STRING_LENGTH) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Resolve quoted-error provenance for text-producing functions (both scalar and array outputs),
+     * exiting in O(N) when the result contains no error-shaped strings.
+     *
+     * @param array<int, mixed> $orderedArgs
+     * @param array<int, mixed> $argQuotedMasks
+     */
+    private function resolveTextFunctionQuotedMask(
+        string $functionName,
+        array $orderedArgs,
+        array $argQuotedMasks,
+        mixed $result
+    ): mixed {
+        if (!self::valueHasErrorString($result)) {
+            return null;
+        }
+        if ($functionName === 'CONCATENATE') {
+            [$checkArgs, $argQuotedMasks] = $this->intersectConcatenateArgsForValueMode($orderedArgs, $argQuotedMasks);
+        } else {
+            $checkArgs = $orderedArgs;
+        }
+
+        if (is_array($result)) {
+            $normArgs = [];
+            $normMasks = [];
+            $wholeArgHasError = [];
+            foreach ($checkArgs as $idx => $argVal) {
+                if ($argVal instanceof Cell) {
+                    continue;
+                }
+                $isNonSliced = ($functionName === 'TEXTJOIN' && $idx >= 2)
+                    || (($functionName === 'TEXTBEFORE' || $functionName === 'TEXTAFTER') && $idx === 1);
+                if ($isNonSliced) {
+                    $wholeArgHasError[$idx] = self::findFirstUnquotedError($argVal, $argQuotedMasks[$idx] ?? null) !== null;
+                } else {
+                    $normArgs[$idx] = self::normalizeGrid($argVal);
+                    $normMasks[$idx] = self::normalizeGrid($argQuotedMasks[$idx] ?? null);
+                }
+            }
+            $maskGrid = [];
+            $hasQuoted = false;
+            $rowIdx = 0;
+            foreach ($result as $rKey => $row) {
+                if (is_array($row)) {
+                    $rowMask = [];
+                    $colIdx = 0;
+                    foreach ($row as $cKey => $elemResult) {
+                        $elemQuoted = is_string($elemResult)
+                            && Information\ErrorValue::isError($elemResult, true)
+                            && !self::textCallHasElementError($functionName, $checkArgs, $argQuotedMasks, $normArgs, $normMasks, $wholeArgHasError, $elemResult, $rowIdx, $colIdx);
+                        $rowMask[$cKey] = $elemQuoted;
+                        if ($elemQuoted) {
+                            $hasQuoted = true;
+                        }
+                        ++$colIdx;
+                    }
+                    $maskGrid[$rKey] = $rowMask;
+                } else {
+                    $elemQuoted = is_string($row)
+                        && Information\ErrorValue::isError($row, true)
+                        && !self::textCallHasElementError($functionName, $checkArgs, $argQuotedMasks, $normArgs, $normMasks, $wholeArgHasError, $row, 0, $rowIdx);
+                    $maskGrid[$rKey] = $elemQuoted;
+                    if ($elemQuoted) {
+                        $hasQuoted = true;
+                    }
+                }
+                ++$rowIdx;
+            }
+
+            return $hasQuoted ? $maskGrid : null;
+        }
+
+        if (!is_string($result) || !Information\ErrorValue::isError($result, true)) {
+            return null;
+        }
+        $skipArgZeroError = in_array($functionName, ['ARRAYTOTEXT', 'VALUETOTEXT'], true);
+        $skipArgFiveError = in_array($functionName, ['TEXTBEFORE', 'TEXTAFTER'], true);
+        foreach ($checkArgs as $idx => $argVal) {
+            if ($argVal instanceof Cell || ($skipArgZeroError && $idx === 0) || ($skipArgFiveError && $idx === 5)) {
+                continue;
+            }
+            if (self::findFirstUnquotedError($argVal, $argQuotedMasks[$idx] ?? null) !== null) {
+                return null;
+            }
+        }
+        if (in_array($functionName, ['CONCAT', 'CONCATENATE', 'TEXTJOIN'], true)) {
+            if ($result === ExcelError::CALC() && self::concatResultExceededMaxLength($functionName, $checkArgs)) {
+                return null;
+            }
+
+            return true;
+        }
+
+        return self::isTextFunctionGeneratedError($functionName, $checkArgs, $argQuotedMasks, $result) ? null : true;
+    }
+
+    /**
+     * @param array<int, mixed> $rawArgs
+     * @param array<int, mixed> $rawMasks
+     * @param array<int, array{0: string, 1: mixed, 2: int, 3: int}> $normArgs
+     * @param array<int, array{0: string, 1: mixed, 2: int, 3: int}> $normMasks
+     * @param array<int, bool> $wholeArgHasError
+     */
+    private static function textCallHasElementError(
+        string $functionName,
+        array $rawArgs,
+        array $rawMasks,
+        array $normArgs,
+        array $normMasks,
+        array $wholeArgHasError,
+        string $elemResult,
+        int $rowIdx,
+        int $colIdx
+    ): bool {
+        $elemArgs = [];
+        $elemMasks = [];
+        $skipArgZeroError = in_array($functionName, ['ARRAYTOTEXT', 'VALUETOTEXT'], true);
+        $skipArgFiveError = in_array($functionName, ['TEXTBEFORE', 'TEXTAFTER'], true);
+        foreach ($rawArgs as $idx => $argVal) {
+            if ($argVal instanceof Cell) {
+                continue;
+            }
+            if (array_key_exists($idx, $wholeArgHasError)) {
+                if ($wholeArgHasError[$idx]) {
+                    return true;
+                }
+                $elemArgs[$idx] = $argVal;
+                $elemMasks[$idx] = $rawMasks[$idx] ?? null;
+
+                continue;
+            }
+            $oobSentinel = "\x00__PHPSPREADSHEET_OOB__\x00";
+            $elemVal = self::gridElementAt($normArgs[$idx], $rowIdx, $colIdx, $oobSentinel);
+            if ($elemVal === $oobSentinel) {
+                return true;
+            }
+            $elemQuoted = self::gridElementAt($normMasks[$idx], $rowIdx, $colIdx, false) === true;
+            if (
+                !($skipArgZeroError && $idx === 0)
+                && !($skipArgFiveError && $idx === 5)
+                && !$elemQuoted
+                && is_string($elemVal)
+                && Information\ErrorValue::isError($elemVal, true)
+            ) {
+                return true;
+            }
+            $elemArgs[$idx] = $elemVal;
+            $elemMasks[$idx] = $elemQuoted;
+        }
+        if (in_array($functionName, ['CONCAT', 'CONCATENATE', 'TEXTJOIN'], true)) {
+            return $elemResult === ExcelError::CALC() && self::concatResultExceededMaxLength($functionName, $elemArgs);
+        }
+
+        return self::isTextFunctionGeneratedError($functionName, $elemArgs, $elemMasks, $elemResult);
+    }
+
+    private static function parseValidTextIntArg(mixed $val, int $minValue): ?int
+    {
+        if (is_bool($val)) {
+            $val = (int) $val;
+        }
+        if (!is_numeric($val)) {
+            return null;
+        }
+        if (is_int($val)) {
+            return $val < $minValue ? null : $val;
+        }
+        $floatVal = (float) $val;
+        if (!is_finite($floatVal) || $floatVal < (float) $minValue || $floatVal >= (float) PHP_INT_MAX) {
+            return null;
+        }
+
+        return (int) $floatVal;
+    }
+
+    /**
+     * @param array<int, mixed> $args
+     * @param array<int, mixed> $argMasks
+     */
+    private static function isTextFunctionGeneratedError(string $functionName, array $args, array $argMasks, string $result): bool
+    {
+        if (!Information\ErrorValue::isError($result, true)) {
+            return false;
+        }
+        if ($functionName === 'LEFT' || $functionName === 'RIGHT') {
+            $chars = Functions::flattenSingleValue($args[1] ?? 1);
+
+            return $result === ExcelError::VALUE() && self::parseValidTextIntArg($chars, 0) === null;
+        }
+        if ($functionName === 'MID') {
+            $start = Functions::flattenSingleValue($args[1] ?? null);
+            $chars = Functions::flattenSingleValue($args[2] ?? null);
+
+            return $result === ExcelError::VALUE()
+                && (self::parseValidTextIntArg($start, 1) === null || self::parseValidTextIntArg($chars, 0) === null);
+        }
+        if ($functionName === 'REPLACE') {
+            $start = Functions::flattenSingleValue($args[1] ?? null);
+            $chars = Functions::flattenSingleValue($args[2] ?? 0) ?? 0;
+            if ($result !== ExcelError::VALUE()) {
+                return false;
+            }
+            $startInt = self::parseValidTextIntArg($start, 1);
+            $charsInt = self::parseValidTextIntArg($chars, 0);
+            if ($startInt === null || $charsInt === null) {
+                return true;
+            }
+            $oldText = TextData\Helpers::extractString(Functions::flattenSingleValue($args[0] ?? ''));
+            $newText = TextData\Helpers::extractString(Functions::flattenSingleValue($args[3] ?? ''));
+            $oldLen = StringHelper::countCharacters($oldText);
+            $removed = min($charsInt, max(0, $oldLen - ($startInt - 1)));
+
+            return ($oldLen - $removed + StringHelper::countCharacters($newText)) > DataType::MAX_STRING_LENGTH;
+        }
+        if ($functionName === 'SUBSTITUTE') {
+            $instance = Functions::flattenSingleValue($args[3] ?? null);
+            if ($result !== ExcelError::VALUE()) {
+                return false;
+            }
+            $instanceInt = null;
+            if ($instance !== null) {
+                if (is_bool($instance)) {
+                    if ($instance === false || Functions::getCompatibilityMode() !== Functions::COMPATIBILITY_OPENOFFICE) {
+                        return true;
+                    }
+                    $instanceInt = 1;
+                } else {
+                    $instanceInt = self::parseValidTextIntArg($instance, 1);
+                    if ($instanceInt === null) {
+                        return true;
+                    }
+                }
+            }
+            $src = TextData\Helpers::extractString(Functions::flattenSingleValue($args[0] ?? ''));
+            $from = TextData\Helpers::extractString(Functions::flattenSingleValue($args[1] ?? ''));
+            $to = TextData\Helpers::extractString(Functions::flattenSingleValue($args[2] ?? ''));
+            $srcLen = StringHelper::countCharacters($src);
+            $toLen = StringHelper::countCharacters($to);
+            if ($from === '') {
+                return $instanceInt !== null
+                    && $instanceInt <= ($srcLen + 1)
+                    && ($srcLen + $toLen) > DataType::MAX_STRING_LENGTH;
+            }
+            $delta = $toLen - StringHelper::countCharacters($from);
+            if ($delta > 0) {
+                if ($instanceInt === null) {
+                    $count = substr_count($src, $from);
+                } else {
+                    $pos = -1;
+                    $remaining = $instanceInt;
+                    while ($remaining > 0) {
+                        $pos = mb_strpos($src, $from, $pos + 1, 'UTF-8');
+                        if ($pos === false) {
+                            break;
+                        }
+                        --$remaining;
+                    }
+                    $count = ($remaining === 0) ? 1 : 0;
+                }
+                if ($srcLen + ($count * $delta) > DataType::MAX_STRING_LENGTH) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        if ($functionName === 'REPT') {
+            $times = Functions::flattenSingleValue($args[1] ?? null);
+            if ($result === ExcelError::VALUE()) {
+                if (!is_numeric($times) || (float) $times < 0.0 || !is_finite((float) $times)) {
+                    return true;
+                }
+                $str = TextData\Helpers::extractString(Functions::flattenSingleValue($args[0] ?? ''));
+                $charLen = StringHelper::countCharacters($str);
+                if ($charLen > 0 && floor((float) $times) > (DataType::MAX_STRING_LENGTH / $charLen)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        if ($functionName === 'TEXTBEFORE' || $functionName === 'TEXTAFTER') {
+            return TextData\Extract::isBeforeAfterError(
+                Functions::flattenSingleValue($args[0] ?? ''),
+                $args[1] ?? '',
+                array_key_exists(2, $args) ? Functions::flattenSingleValue($args[2]) : 1,
+                array_key_exists(3, $args) ? Functions::flattenSingleValue($args[3]) : 0,
+                array_key_exists(4, $args) ? Functions::flattenSingleValue($args[4]) : 0,
+                array_key_exists(5, $args) && self::firstLeafQuotedMask($argMasks[5] ?? null) === true,
+                self::firstLeafQuotedMask($argMasks[0] ?? null) === true,
+                self::maskHasQuoted($argMasks[1] ?? null)
+            );
+        }
+        if ($functionName === 'ARRAYTOTEXT') {
+            $fmt = Functions::flattenSingleValue($args[1] ?? 0) ?? 0;
+
+            return $result === ExcelError::VALUE() && ((!is_numeric($fmt) && !is_bool($fmt)) || ((float) $fmt !== 0.0 && (float) $fmt !== 1.0));
+        }
+
+        return false;
+    }
+
+    /**
+     * @param mixed[] $args
+     * @param array<int, mixed> $argQuotedMasks
+     */
+    private function resolveResultQuotedMask(string $functionName, array $args, array $argQuotedMasks, mixed $result): mixed
+    {
+        if ($functionName === 'MKMATRIX') {
+            ksort($argQuotedMasks);
+            $ordered = array_values($argQuotedMasks);
+
+            return self::maskHasQuoted($ordered) ? $ordered : null;
+        }
+
+        $orderedArgs = array_values($args);
+        if (isset(self::TEXT_PROVENANCE_FUNCTIONS[$functionName])) {
+            return $this->resolveTextFunctionQuotedMask($functionName, $orderedArgs, $argQuotedMasks, $result);
+        }
+
+        if (!self::maskHasQuoted($argQuotedMasks)) {
+            return null;
+        }
+
+        if ($functionName === 'IF') {
+            $cond = $orderedArgs[0] ?? null;
+            if (!is_array($cond) || self::countUpToTwoElements($cond) <= 1) {
+                $coerced = Logical\Conditional::coerceCondition(Functions::flattenSingleValue($cond));
+
+                return is_bool($coerced) ? ($argQuotedMasks[$coerced ? 1 : 2] ?? null) : null;
+            }
+            $condNorm = self::normalizeGrid($cond);
+            $mask1Norm = self::normalizeGrid($argQuotedMasks[1] ?? null);
+            $mask2Norm = self::normalizeGrid($argQuotedMasks[2] ?? null);
+            if (!is_array($result)) {
+                $coerced = Logical\Conditional::coerceCondition(self::gridElementAt($condNorm, 0, 0, ExcelError::NA()));
+
+                return is_bool($coerced)
+                    ? self::firstLeafQuotedMask(self::gridElementAt($coerced ? $mask1Norm : $mask2Norm, 0, 0, false))
+                    : null;
+            }
+            $maskGrid = [];
+            $rowIdx = 0;
+            foreach ($result as $rKey => $row) {
+                if (is_array($row)) {
+                    $rowMask = [];
+                    $colIdx = 0;
+                    foreach ($row as $cKey => $ignored) {
+                        $elemCond = self::gridElementAt($condNorm, $rowIdx, $colIdx, ExcelError::NA());
+                        $coerced = Logical\Conditional::coerceCondition($elemCond);
+                        $rowMask[$cKey] = is_bool($coerced)
+                            ? (self::gridElementAt($coerced ? $mask1Norm : $mask2Norm, $rowIdx, $colIdx, false) ?? false)
+                            : false;
+                        ++$colIdx;
+                    }
+                    $maskGrid[$rKey] = $rowMask;
+                } else {
+                    $elemCond = self::gridElementAt($condNorm, 0, $rowIdx, ExcelError::NA());
+                    $coerced = Logical\Conditional::coerceCondition($elemCond);
+                    $maskGrid[$rKey] = is_bool($coerced)
+                        ? (self::gridElementAt($coerced ? $mask1Norm : $mask2Norm, 0, $rowIdx, false) ?? false)
+                        : false;
+                }
+                ++$rowIdx;
+            }
+
+            return self::maskHasQuoted($maskGrid) ? $maskGrid : null;
+        }
+
+        if ($functionName === 'IFS') {
+            $argc = count($orderedArgs);
+            if ($argc % 2 !== 0) {
+                return null;
+            }
+            $hasArrayCond = false;
+            for ($idx = 0; $idx < $argc; $idx += 2) {
+                if (is_array($orderedArgs[$idx]) && self::countUpToTwoElements($orderedArgs[$idx]) > 1) {
+                    $hasArrayCond = true;
+
+                    break;
+                }
+            }
+            if (!$hasArrayCond) {
+                for ($idx = 0; $idx < $argc; $idx += 2) {
+                    $coerced = Logical\Conditional::coerceCondition(Functions::flattenSingleValue($orderedArgs[$idx]));
+                    if (!is_bool($coerced)) {
+                        return null;
+                    }
+                    if ($coerced) {
+                        return $argQuotedMasks[$idx + 1] ?? null;
+                    }
+                }
+
+                return null;
+            }
+            $condNorms = [];
+            $valMaskNorms = [];
+            for ($idx = 0; $idx < $argc; $idx += 2) {
+                $condNorms[$idx] = self::normalizeGrid($orderedArgs[$idx]);
+                $valMaskNorms[$idx + 1] = self::normalizeGrid($argQuotedMasks[$idx + 1] ?? null);
+            }
+            if (!is_array($result)) {
+                for ($idx = 0; $idx < $argc; $idx += 2) {
+                    $coerced = Logical\Conditional::coerceCondition(self::gridElementAt($condNorms[$idx], 0, 0, ExcelError::NA()));
+                    if (!is_bool($coerced)) {
+                        return null;
+                    }
+                    if ($coerced) {
+                        return self::firstLeafQuotedMask(self::gridElementAt($valMaskNorms[$idx + 1], 0, 0, false));
+                    }
+                }
+
+                return null;
+            }
+            $maskGrid = [];
+            $rowIdx = 0;
+            foreach ($result as $rKey => $row) {
+                if (is_array($row)) {
+                    $rowMask = [];
+                    $colIdx = 0;
+                    foreach ($row as $cKey => $ignored) {
+                        $cellQuoted = false;
+                        for ($idx = 0; $idx < $argc; $idx += 2) {
+                            $coerced = Logical\Conditional::coerceCondition(self::gridElementAt($condNorms[$idx], $rowIdx, $colIdx, ExcelError::NA()));
+                            if (!is_bool($coerced)) {
+                                break;
+                            }
+                            if ($coerced) {
+                                $cellQuoted = self::gridElementAt($valMaskNorms[$idx + 1], $rowIdx, $colIdx, false) ?? false;
+
+                                break;
+                            }
+                        }
+                        $rowMask[$cKey] = $cellQuoted;
+                        ++$colIdx;
+                    }
+                    $maskGrid[$rKey] = $rowMask;
+                } else {
+                    $cellQuoted = false;
+                    for ($idx = 0; $idx < $argc; $idx += 2) {
+                        $coerced = Logical\Conditional::coerceCondition(self::gridElementAt($condNorms[$idx], 0, $rowIdx, ExcelError::NA()));
+                        if (!is_bool($coerced)) {
+                            break;
+                        }
+                        if ($coerced) {
+                            $cellQuoted = self::gridElementAt($valMaskNorms[$idx + 1], 0, $rowIdx, false) ?? false;
+
+                            break;
+                        }
+                    }
+                    $maskGrid[$rKey] = $cellQuoted;
+                }
+                ++$rowIdx;
+            }
+
+            return self::maskHasQuoted($maskGrid) ? $maskGrid : null;
+        }
+
+        if ($functionName === 'IFERROR' || $functionName === 'IFNA') {
+            $testVal = $orderedArgs[0] ?? null;
+            if (!is_array($testVal)) {
+                $isErr = $functionName === 'IFERROR'
+                    ? Information\ErrorValue::isError($testVal ?? 0, false)
+                    : Information\ErrorValue::isNa($testVal ?? 0);
+
+                return $argQuotedMasks[$isErr ? 1 : 0] ?? null;
+            }
+            $testNorm = self::normalizeGrid($testVal);
+            $mask0Norm = self::normalizeGrid($argQuotedMasks[0] ?? null);
+            $mask1Norm = self::normalizeGrid($argQuotedMasks[1] ?? null);
+            if (!is_array($result)) {
+                $elemVal = self::gridElementAt($testNorm, 0, 0, ExcelError::NA());
+                $isErr = $functionName === 'IFERROR'
+                    ? Information\ErrorValue::isError($elemVal ?? 0, false)
+                    : Information\ErrorValue::isNa($elemVal ?? 0);
+
+                return $isErr
+                    ? (self::gridElementAt($mask1Norm, 0, 0, false) === true ? true : null)
+                    : (self::gridElementAt($mask0Norm, 0, 0, false) === true ? true : null);
+            }
+            $maskGrid = [];
+            $rowIdx = 0;
+            foreach ($result as $rKey => $row) {
+                if (is_array($row)) {
+                    $rowMask = [];
+                    $colIdx = 0;
+                    foreach ($row as $cKey => $ignored) {
+                        $elemVal = self::gridElementAt($testNorm, $rowIdx, $colIdx, ExcelError::NA());
+                        $isErr = $functionName === 'IFERROR'
+                            ? Information\ErrorValue::isError($elemVal ?? 0, false)
+                            : Information\ErrorValue::isNa($elemVal ?? 0);
+                        $rowMask[$cKey] = $isErr
+                            ? (self::gridElementAt($mask1Norm, $rowIdx, $colIdx, false) === true)
+                            : (self::gridElementAt($mask0Norm, $rowIdx, $colIdx, false) === true);
+                        ++$colIdx;
+                    }
+                    $maskGrid[$rKey] = $rowMask;
+                } else {
+                    $elemVal = self::gridElementAt($testNorm, 0, $rowIdx, ExcelError::NA());
+                    $isErr = $functionName === 'IFERROR'
+                        ? Information\ErrorValue::isError($elemVal ?? 0, false)
+                        : Information\ErrorValue::isNa($elemVal ?? 0);
+                    $maskGrid[$rKey] = $isErr
+                        ? (self::gridElementAt($mask1Norm, 0, $rowIdx, false) === true)
+                        : (self::gridElementAt($mask0Norm, 0, $rowIdx, false) === true);
+                }
+                ++$rowIdx;
+            }
+
+            return self::maskHasQuoted($maskGrid) ? $maskGrid : null;
+        }
+
+        if ($functionName === 'CHOOSE') {
+            $idxVal = $orderedArgs[0] ?? null;
+            if (!is_array($idxVal) || self::countUpToTwoElements($idxVal) <= 1) {
+                $scalarIdx = Functions::flattenSingleValue($idxVal);
+                if (is_numeric($scalarIdx) && is_finite((float) $scalarIdx) && floor((float) $scalarIdx) >= 1.0 && floor((float) $scalarIdx) < (float) PHP_INT_MAX) {
+                    $branch = (int) floor((float) $scalarIdx);
+                    $branchMask = $argQuotedMasks[$branch] ?? null;
+                    if (is_array($result) && array_key_exists($branch, $orderedArgs) && is_array($orderedArgs[$branch])) {
+                        $flatMask = self::flattenMaskToMatchArray($orderedArgs[$branch], $branchMask);
+                        if (!self::maskHasQuoted($flatMask)) {
+                            return null;
+                        }
+
+                        return is_array($idxVal) ? [$flatMask] : $flatMask;
+                    }
+
+                    return is_array($idxVal) && $branchMask !== null ? [$branchMask] : $branchMask;
+                }
+
+                return null;
+            }
+            $idxNorm = self::normalizeBroadcastGrid($idxVal);
+            if (!is_array($result)) {
+                $elemIdx = self::gridElementAt($idxNorm, 0, 0, null);
+                if (is_numeric($elemIdx) && is_finite((float) $elemIdx) && floor((float) $elemIdx) >= 1.0 && floor((float) $elemIdx) < (float) PHP_INT_MAX) {
+                    $branch = (int) floor((float) $elemIdx);
+
+                    return (self::firstLeafQuotedMask($argQuotedMasks[$branch] ?? null) === true) ? true : null;
+                }
+
+                return null;
+            }
+            $flattenedBranchMasks = [];
+            $maskGrid = [];
+            $rowIdx = 0;
+            foreach ($result as $rKey => $row) {
+                if (is_array($row)) {
+                    $rowMask = [];
+                    $colIdx = 0;
+                    foreach ($row as $cKey => $ignored) {
+                        $elemIdx = self::gridElementAt($idxNorm, $rowIdx, $colIdx, null);
+                        if (is_numeric($elemIdx) && is_finite((float) $elemIdx) && floor((float) $elemIdx) >= 1.0 && floor((float) $elemIdx) < (float) PHP_INT_MAX) {
+                            $branch = (int) floor((float) $elemIdx);
+                            if (array_key_exists($branch, $orderedArgs) && is_array($orderedArgs[$branch])) {
+                                if (!array_key_exists($branch, $flattenedBranchMasks)) {
+                                    $flattenedBranchMasks[$branch] = self::flattenMaskToMatchArray($orderedArgs[$branch], $argQuotedMasks[$branch] ?? null);
+                                }
+                                $rowMask[$cKey] = $flattenedBranchMasks[$branch];
+                            } else {
+                                $rowMask[$cKey] = ($argQuotedMasks[$branch] ?? null) === true;
+                            }
+                        } else {
+                            $rowMask[$cKey] = false;
+                        }
+                        ++$colIdx;
+                    }
+                    $maskGrid[$rKey] = $rowMask;
+                } else {
+                    $elemIdx = self::gridElementAt($idxNorm, $rowIdx, 0, null);
+                    if (is_numeric($elemIdx) && is_finite((float) $elemIdx) && floor((float) $elemIdx) >= 1.0 && floor((float) $elemIdx) < (float) PHP_INT_MAX) {
+                        $branch = (int) floor((float) $elemIdx);
+                        if (array_key_exists($branch, $orderedArgs) && is_array($orderedArgs[$branch])) {
+                            if (!array_key_exists($branch, $flattenedBranchMasks)) {
+                                $flattenedBranchMasks[$branch] = self::flattenMaskToMatchArray($orderedArgs[$branch], $argQuotedMasks[$branch] ?? null);
+                            }
+                            $maskGrid[$rKey] = $flattenedBranchMasks[$branch];
+                        } else {
+                            $maskGrid[$rKey] = ($argQuotedMasks[$branch] ?? null) === true;
+                        }
+                    } else {
+                        $maskGrid[$rKey] = false;
+                    }
+                }
+                ++$rowIdx;
+            }
+
+            return self::maskHasQuoted($maskGrid) ? $maskGrid : null;
+        }
+
+        if ($functionName === 'INDEX') {
+            return self::resolveIndexQuotedMask($orderedArgs, $argQuotedMasks, $result);
+        }
+
+        if ($functionName === 'SWITCH') {
+            $argc = count($orderedArgs);
+            if ($argc < 2) {
+                return null;
+            }
+            $target = Functions::flattenSingleValue($orderedArgs[0]);
+            $pairCount = intdiv($argc - 1, 2);
+            for ($idx = 0; $idx < $pairCount; ++$idx) {
+                if ($target == Functions::flattenSingleValue($orderedArgs[$idx * 2 + 1])) {
+                    return $argQuotedMasks[$idx * 2 + 2] ?? null;
+                }
+            }
+            if (($argc - 1) % 2 !== 0) {
+                return $argQuotedMasks[$argc - 1] ?? null;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Exact (non-broadcasting) coordinate lookup on a normalized mask grid.
+     *
+     * @param array{0: string, 1: mixed, 2: int, 3: int} $normMask
+     */
+    private static function exactMaskAt(array $normMask, int $rowIdx, int $colIdx): bool
+    {
+        if ($rowIdx < 0 || $colIdx < 0) {
+            return false;
+        }
+        if ($normMask[0] === 'scalar') {
+            return $rowIdx === 0 && $colIdx === 0 && $normMask[1] === true;
+        }
+        if ($normMask[0] === '1d') {
+            /** @var array<int, mixed> $row */
+            $row = $normMask[1];
+
+            return $rowIdx === 0 && (($row[$colIdx] ?? false) === true);
+        }
+        /** @var array<int, array<int, mixed>> $grid */
+        $grid = $normMask[1];
+
+        return ($grid[$rowIdx][$colIdx] ?? false) === true;
+    }
+
+    private static function parseIndexCoordinate(mixed $val): ?int
+    {
+        if ($val === null) {
+            return 0;
+        }
+        if (is_int($val)) {
+            return $val >= 0 ? $val : null;
+        }
+        if (is_bool($val) || !is_numeric($val) || !is_finite((float) $val)) {
+            return null;
+        }
+        $floatVal = floor((float) $val);
+        if ($floatVal < 0.0 || $floatVal >= (float) PHP_INT_MAX) {
+            return null;
+        }
+
+        return (int) $floatVal;
+    }
+
+    private static function isValidSingleIndexArea(mixed $val): bool
+    {
+        if ($val === null) {
+            return true;
+        }
+        if (is_bool($val)) {
+            return $val;
+        }
+        if (is_int($val)) {
+            return $val === 1;
+        }
+        if (!is_numeric($val) || !is_finite((float) $val)) {
+            return false;
+        }
+
+        return floor((float) $val) === 1.0;
+    }
+
+    /**
+     * Resolve quoted-error provenance for INDEX without broadcasting out-of-bounds
+     * coordinates, handling scalar inputs, omitted-column 1-row transposition, area_num, and array selectors.
+     *
+     * @param array<int, mixed> $orderedArgs
+     * @param array<int, mixed> $argQuotedMasks
+     */
+    private static function resolveIndexQuotedMask(array $orderedArgs, array $argQuotedMasks, mixed $result): mixed
+    {
+        $mask0 = $argQuotedMasks[0] ?? null;
+        if (!self::maskHasQuoted($mask0)) {
+            return null;
+        }
+        $matrixArg = $orderedArgs[0] ?? null;
+        $rowArg = $orderedArgs[1] ?? 0;
+        $colArg = array_key_exists(2, $orderedArgs) ? $orderedArgs[2] : null;
+        $areaArg = array_key_exists(3, $orderedArgs) ? $orderedArgs[3] : null;
+        $colScalarIfSingle = (is_array($colArg) && self::countUpToTwoElements($colArg) === 1)
+            ? Functions::flattenSingleValue($colArg)
+            : $colArg;
+        $columnOmitted = !array_key_exists(2, $orderedArgs) || $colScalarIfSingle === null;
+        $isMatrixArray = is_array($matrixArg);
+        if ($isMatrixArray && $matrixArg !== [] && !is_array(reset($matrixArg))) {
+            $matrixArg = [$matrixArg];
+            if (is_array($mask0) && $mask0 !== [] && !is_array(reset($mask0))) {
+                $mask0 = [$mask0];
+            }
+        }
+        $normMask = self::normalizeGrid($mask0);
+        $normMatrix = $isMatrixArray ? self::normalizeGrid($matrixArg) : null;
+        $mRows = $normMatrix !== null ? $normMatrix[2] : 1;
+        $mCols = $normMatrix !== null ? $normMatrix[3] : 1;
+
+        $lookupScalarCell = static function (?int $r, ?int $c, mixed $a, bool $colOmitted) use ($isMatrixArray, $mask0, $normMask, $mRows, $mCols): bool {
+            if ($r === null || $c === null || !self::isValidSingleIndexArea($a)) {
+                return false;
+            }
+            if (!$isMatrixArray) {
+                return ($r === 0 || $r === 1) && ($c === 0 || $c === 1) && ($r === 1 || $c === 1) && $mask0 === true;
+            }
+            if ($colOmitted && $mRows === 1 && $mCols > 1 && $r >= 1) {
+                return $r <= $mCols && ($c === 0 || $c === 1) && self::exactMaskAt($normMask, 0, $r - 1);
+            }
+            if ($r > $mRows || $c > $mCols) {
+                return false;
+            }
+            $effR = ($r === 0) ? 1 : $r;
+            $effC = ($c === 0) ? 1 : $c;
+
+            return self::exactMaskAt($normMask, $effR - 1, $effC - 1);
+        };
+
+        $rowIsMulti = is_array($rowArg) && self::countUpToTwoElements($rowArg) > 1;
+        $colIsMulti = is_array($colArg) && self::countUpToTwoElements($colArg) > 1;
+        $areaIsMulti = is_array($areaArg) && self::countUpToTwoElements($areaArg) > 1;
+        if ($areaIsMulti && !$rowIsMulti && !$colIsMulti) {
+            $oobSentinel = "\x00__PHPSPREADSHEET_OOB__\x00";
+            $rowNum = self::parseIndexCoordinate(Functions::flattenSingleValue($rowArg));
+            $colNum = self::parseIndexCoordinate(Functions::flattenSingleValue($colArg));
+            if ($rowNum === null || $colNum === null) {
+                return null;
+            }
+            if (!$isMatrixArray) {
+                $baseMask = $lookupScalarCell($rowNum, $colNum, 1, $columnOmitted);
+            } elseif ($columnOmitted && $mRows === 1 && $mCols > 1 && $rowNum >= 1) {
+                $baseMask = ($rowNum <= $mCols && ($colNum === 0 || $colNum === 1))
+                    ? self::exactMaskAt($normMask, 0, $rowNum - 1)
+                    : false;
+            } elseif ($rowNum > $mRows || $colNum > $mCols) {
+                return null;
+            } elseif ($rowNum === 0 && $colNum === 0) {
+                $baseMask = $mask0;
+            } elseif ($rowNum === 0) {
+                $colSlice = [];
+                for ($r = 0; $r < $mRows; ++$r) {
+                    $colSlice[] = [self::exactMaskAt($normMask, $r, $colNum - 1)];
+                }
+                $baseMask = $colSlice;
+            } elseif ($colNum === 0) {
+                $rowSlice = [];
+                for ($c = 0; $c < $mCols; ++$c) {
+                    $rowSlice[] = self::exactMaskAt($normMask, $rowNum - 1, $c);
+                }
+                $baseMask = [$rowSlice];
+            } else {
+                $baseMask = self::exactMaskAt($normMask, $rowNum - 1, $colNum - 1);
+            }
+            if (!self::maskHasQuoted($baseMask)) {
+                return null;
+            }
+            $baseGrid = self::normalizeGrid($baseMask);
+            $areaGrid = self::normalizeBroadcastGrid($areaArg);
+            if (!is_array($result)) {
+                $a = self::gridElementAt($areaGrid, 0, 0, $oobSentinel);
+
+                return (self::isValidSingleIndexArea($a) && self::gridElementAt($baseGrid, 0, 0, false) === true) ? true : null;
+            }
+            $maskGrid = [];
+            $rowIdx = 0;
+            foreach ($result as $rKey => $row) {
+                if (is_array($row)) {
+                    $rowMask = [];
+                    $colIdx = 0;
+                    foreach ($row as $cKey => $ignored) {
+                        $a = self::gridElementAt($areaGrid, $rowIdx, $colIdx, $oobSentinel);
+                        $rowMask[$cKey] = self::isValidSingleIndexArea($a)
+                            && self::gridElementAt($baseGrid, $rowIdx, $colIdx, false) === true;
+                        ++$colIdx;
+                    }
+                    $maskGrid[$rKey] = $rowMask;
+                } else {
+                    $a = self::gridElementAt($areaGrid, $rowIdx, 0, $oobSentinel);
+                    $maskGrid[$rKey] = self::isValidSingleIndexArea($a)
+                        && self::gridElementAt($baseGrid, $rowIdx, 0, false) === true;
+                }
+                ++$rowIdx;
+            }
+
+            return self::maskHasQuoted($maskGrid) ? $maskGrid : null;
+        }
+        if ($rowIsMulti || $colIsMulti) {
+            $oobSentinel = "\x00__PHPSPREADSHEET_OOB__\x00";
+            $rowGrid = self::normalizeBroadcastGrid($rowArg);
+            $hasColArg = array_key_exists(2, $orderedArgs);
+            $colGrid = $hasColArg ? self::normalizeBroadcastGrid($colArg) : null;
+            $areaGrid = self::normalizeBroadcastGrid($areaArg);
+            if (!is_array($result)) {
+                $r = self::parseIndexCoordinate(self::gridElementAt($rowGrid, 0, 0, $oobSentinel));
+                $rawC = $colGrid !== null ? self::gridElementAt($colGrid, 0, 0, $oobSentinel) : null;
+                $c = ($rawC === $oobSentinel) ? null : self::parseIndexCoordinate($rawC);
+                $a = self::gridElementAt($areaGrid, 0, 0, $oobSentinel);
+
+                return $lookupScalarCell($r, $c, $a, !$hasColArg || $rawC === null) ? true : null;
+            }
+            $maskGrid = [];
+            $rowIdx = 0;
+            foreach ($result as $rKey => $row) {
+                if (is_array($row)) {
+                    $rowMask = [];
+                    $colIdx = 0;
+                    foreach ($row as $cKey => $ignored) {
+                        $r = self::parseIndexCoordinate(self::gridElementAt($rowGrid, $rowIdx, $colIdx, $oobSentinel));
+                        $rawC = $colGrid !== null ? self::gridElementAt($colGrid, $rowIdx, $colIdx, $oobSentinel) : null;
+                        $c = ($rawC === $oobSentinel) ? null : self::parseIndexCoordinate($rawC);
+                        $a = self::gridElementAt($areaGrid, $rowIdx, $colIdx, $oobSentinel);
+                        $rowMask[$cKey] = $lookupScalarCell($r, $c, $a, !$hasColArg || $rawC === null);
+                        ++$colIdx;
+                    }
+                    $maskGrid[$rKey] = $rowMask;
+                } else {
+                    $r = self::parseIndexCoordinate(self::gridElementAt($rowGrid, $rowIdx, 0, $oobSentinel));
+                    $rawC = $colGrid !== null ? self::gridElementAt($colGrid, $rowIdx, 0, $oobSentinel) : null;
+                    $c = ($rawC === $oobSentinel) ? null : self::parseIndexCoordinate($rawC);
+                    $a = self::gridElementAt($areaGrid, $rowIdx, 0, $oobSentinel);
+                    $maskGrid[$rKey] = $lookupScalarCell($r, $c, $a, !$hasColArg || $rawC === null);
+                }
+                ++$rowIdx;
+            }
+
+            return self::maskHasQuoted($maskGrid) ? $maskGrid : null;
+        }
+
+        $areaScalar = Functions::flattenSingleValue($areaArg);
+        if (!self::isValidSingleIndexArea($areaScalar)) {
+            return null;
+        }
+        $rowNum = self::parseIndexCoordinate(Functions::flattenSingleValue($rowArg));
+        $colNum = self::parseIndexCoordinate(Functions::flattenSingleValue($colArg));
+        if ($rowNum === null || $colNum === null) {
+            return null;
+        }
+        if (!$isMatrixArray) {
+            if (!$lookupScalarCell($rowNum, $colNum, $areaScalar, $columnOmitted)) {
+                return null;
+            }
+
+            return is_array($result) ? self::fillMaskForShape($result, true) : true;
+        }
+        if ($columnOmitted && $mRows === 1 && $mCols > 1 && $rowNum >= 1) {
+            if ($rowNum > $mCols || ($colNum !== 0 && $colNum !== 1)) {
+                return null;
+            }
+            $cellQuoted = self::exactMaskAt($normMask, 0, $rowNum - 1);
+            if (!$cellQuoted) {
+                return null;
+            }
+
+            return is_array($result) ? self::fillMaskForShape($result, true) : true;
+        }
+        if ($rowNum > $mRows || $colNum > $mCols) {
+            return null;
+        }
+        if (!is_array($result)) {
+            return $lookupScalarCell($rowNum, $colNum, $areaScalar, $columnOmitted) ? true : null;
+        }
+
+        $maskGrid = [];
+        $rowIdx = 0;
+        foreach ($result as $rKey => $row) {
+            $srcRow = ($rowNum === 0) ? $rowIdx : ($rowNum - 1);
+            if (is_array($row)) {
+                $rowMask = [];
+                $colIdx = 0;
+                foreach ($row as $cKey => $ignored) {
+                    $srcCol = ($colNum === 0) ? $colIdx : ($colNum - 1);
+                    $rowMask[$cKey] = self::exactMaskAt($normMask, $srcRow, $srcCol);
+                    ++$colIdx;
+                }
+                $maskGrid[$rKey] = $rowMask;
+            } else {
+                $srcCol = ($colNum === 0) ? $rowIdx : ($colNum - 1);
+                $maskGrid[$rKey] = self::exactMaskAt($normMask, $srcRow, $srcCol);
+            }
+            ++$rowIdx;
+        }
+
+        return self::maskHasQuoted($maskGrid) ? $maskGrid : null;
     }
 }

@@ -30,12 +30,12 @@ class Concatenate
 
         foreach ($aArgs as $arg) {
             $value = Helpers::extractString($arg);
-            if (ErrorValue::isError($value, true)) {
+            if (!Helpers::isErrorStringAllowedAsText() && ErrorValue::isError($value, true)) {
                 $returnValue = $value;
 
                 break;
             }
-            $returnValue .= Helpers::extractString($arg);
+            $returnValue .= $value;
             if (StringHelper::countCharacters($returnValue) > DataType::MAX_STRING_LENGTH) {
                 $returnValue = ExcelError::CALC();
 
@@ -76,8 +76,9 @@ class Concatenate
                 }
             }
             /** @var null|array<mixed>|bool|float|int|string $operand2 */
-            $result = self::concatenate2Args($result, $operand2);
-            if (ErrorValue::isError($result, true) === true) {
+            $aborted = false;
+            $result = self::concatenate2Args($result, $operand2, $aborted);
+            if ($aborted) {
                 break;
             }
         }
@@ -91,7 +92,7 @@ class Concatenate
      *
      * @return array<string>|string
      */
-    private static function concatenate2Args(array|string $operand1, null|array|bool|float|int|string $operand2): array|string
+    private static function concatenate2Args(array|string $operand1, null|array|bool|float|int|string $operand2, bool &$aborted = false): array|string
     {
         if (is_array($operand1) || is_array($operand2)) {
             $operand1 = Calculation::boolToString($operand1);
@@ -101,7 +102,9 @@ class Concatenate
             for ($row = 0; $row < $rows && !$errorFound; ++$row) {
                 for ($column = 0; $column < $columns; ++$column) {
                     /** @var string[][] $operand2 */
-                    if (ErrorValue::isError($operand2[$row][$column])) {
+                    if (!Helpers::isErrorStringAllowedAsText() && ErrorValue::isError($operand2[$row][$column])) {
+                        $aborted = true;
+
                         return $operand2[$row][$column];
                     }
                     /** @var string[][] $operand1 */
@@ -111,17 +114,20 @@ class Concatenate
                     if (mb_strlen($operand1[$row][$column]) > DataType::MAX_STRING_LENGTH) {
                         $operand1 = ExcelError::CALC();
                         $errorFound = true;
+                        $aborted = true;
 
                         break;
                     }
                 }
             }
-        } elseif (ErrorValue::isError($operand2, true) === true) {
+        } elseif (!Helpers::isErrorStringAllowedAsText() && ErrorValue::isError($operand2, true) === true) {
             $operand1 = (string) $operand2;
+            $aborted = true;
         } else {
             $operand1 .= StringHelper::convertToString($operand2, convertBool: true);
             if (mb_strlen($operand1) > DataType::MAX_STRING_LENGTH) {
                 $operand1 = ExcelError::CALC();
+                $aborted = true;
             }
         }
         /** @var array<string>|string $operand1 */
@@ -174,7 +180,7 @@ class Concatenate
     {
         foreach ($aArgs as $key => &$arg) {
             $value = Helpers::extractString($arg);
-            if (ErrorValue::isError($value, true)) {
+            if (!Helpers::isErrorStringAllowedAsText() && ErrorValue::isError($value, true)) {
                 return $value;
             }
 
@@ -209,16 +215,18 @@ class Concatenate
         }
 
         $stringValue = Helpers::extractString($stringValue);
+        $repeatCount = $repeatCount ?? 0;
 
         if (!is_numeric($repeatCount) || $repeatCount < 0) {
             $returnValue = ExcelError::VALUE();
-        } elseif (ErrorValue::isError($stringValue, true)) {
+        } elseif (!Helpers::isErrorStringAllowedAsText() && ErrorValue::isError($stringValue, true)) {
             $returnValue = $stringValue;
         } elseif ($stringValue === '') {
             $returnValue = '';
         } else {
             $maxTimes = 1 + (int) floor(DataType::MAX_STRING_LENGTH / StringHelper::countCharacters($stringValue));
-            $safeTimes = min($maxTimes, (int) $repeatCount);
+            $repeatFloat = (float) $repeatCount;
+            $safeTimes = (!is_finite($repeatFloat) || $repeatFloat >= (float) $maxTimes) ? $maxTimes : (int) $repeatFloat;
             $returnValue = str_repeat($stringValue, $safeTimes);
             if (StringHelper::countCharacters($returnValue) > DataType::MAX_STRING_LENGTH) {
                 $returnValue = ExcelError::VALUE(); // note VALUE not CALC

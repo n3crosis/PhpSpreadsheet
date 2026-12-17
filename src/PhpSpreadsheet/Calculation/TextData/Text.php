@@ -8,6 +8,7 @@ use PhpOffice\PhpSpreadsheet\Calculation\Calculation;
 use PhpOffice\PhpSpreadsheet\Calculation\Exception as CalcExp;
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ErrorValue;
+use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
 use PhpOffice\PhpSpreadsheet\Shared\StringHelper;
 
 class Text
@@ -97,25 +98,77 @@ class Text
      *                          Multiple delimiters can be passed as an array of string values
      * @param null|array<string>|string $rowDelimiter The text that marks the point where to spill the text down rows.
      *                          Multiple delimiters can be passed as an array of string values
-     * @param bool $ignoreEmpty Specify FALSE to create an empty cell when two delimiters are consecutive.
+     * @param mixed $ignoreEmpty Specify FALSE to create an empty cell when two delimiters are consecutive.
      *                              true = create empty cells
      *                              false = skip empty cells
      *                              Defaults to TRUE, which creates an empty cell
-     * @param bool $matchMode Determines whether the match is case-sensitive or not.
-     *                              true = case-sensitive
-     *                              false = case-insensitive
+     * @param mixed $matchMode Determines whether the match is case-insensitive or case-sensitive.
+     *                              false = case-sensitive (default)
+     *                              true = case-insensitive
      *                         By default, a case-sensitive match is done.
      * @param mixed $padding The value with which to pad the result.
      *                              The default is #N/A.
      *
      * @return array<mixed>|string the array built from the text, split by the row and column delimiters, or an error string
      */
-    public static function split(mixed $text, $columnDelimiter = null, $rowDelimiter = null, bool $ignoreEmpty = false, bool $matchMode = true, mixed $padding = '#N/A'): array|string
+    public static function split(mixed $text, $columnDelimiter = null, $rowDelimiter = null, mixed $ignoreEmpty = false, mixed $matchMode = false, mixed $padding = '#N/A'): array|string
     {
+        return self::splitWithQuotedMask($text, $columnDelimiter, $rowDelimiter, $ignoreEmpty, $matchMode, $padding, false);
+    }
+
+    /**
+     * @internal
+     *
+     * @return array<mixed>|string
+     */
+    public static function splitWithQuotedMask(
+        mixed $text,
+        mixed $columnDelimiter = null,
+        mixed $rowDelimiter = null,
+        mixed $ignoreEmpty = false,
+        mixed $matchMode = false,
+        mixed $padding = '#N/A',
+        bool $textIsQuoted = false
+    ): array|string {
+        return self::splitWithQuotedMaskAndProvenance($text, $columnDelimiter, $rowDelimiter, $ignoreEmpty, $matchMode, $padding, $textIsQuoted, false)[0];
+    }
+
+    /**
+     * @internal
+     *
+     * @return array{0: array<mixed>|string, 1: mixed}
+     */
+    public static function splitWithQuotedMaskAndProvenance(
+        mixed $text,
+        mixed $columnDelimiter = null,
+        mixed $rowDelimiter = null,
+        mixed $ignoreEmpty = false,
+        mixed $matchMode = false,
+        mixed $padding = '#N/A',
+        bool $textIsQuoted = false,
+        bool $paddingIsQuoted = false
+    ): array {
         $text = Functions::flattenSingleValue($text);
-        if (ErrorValue::isError($text, true)) {
-            return StringHelper::convertToString($text);
+        $padding = Functions::flattenSingleValue($padding);
+        if (!$textIsQuoted && ErrorValue::isError($text, true)) {
+            return [StringHelper::convertToString($text), null];
         }
+        $ignoreEmpty = Functions::flattenSingleValue($ignoreEmpty) ?? false;
+        if (ErrorValue::isError($ignoreEmpty, true)) {
+            return [StringHelper::convertToString($ignoreEmpty), null];
+        }
+        if (is_string($ignoreEmpty) && $ignoreEmpty !== '' && !is_numeric($ignoreEmpty)) {
+            return [ExcelError::VALUE(), null];
+        }
+        $ignoreEmpty = is_numeric($ignoreEmpty) ? ((float) $ignoreEmpty != 0.0) : (bool) $ignoreEmpty;
+        $matchMode = Functions::flattenSingleValue($matchMode) ?? false;
+        if (ErrorValue::isError($matchMode, true)) {
+            return [StringHelper::convertToString($matchMode), null];
+        }
+        if (is_string($matchMode) && $matchMode !== '' && !is_numeric($matchMode)) {
+            return [ExcelError::VALUE(), null];
+        }
+        $matchMode = is_numeric($matchMode) ? ((float) $matchMode != 0.0) : (bool) $matchMode;
 
         $flags = self::matchFlags($matchMode);
 
@@ -157,17 +210,26 @@ class Text
                     fn ($row): bool => $row !== [] && $row !== ['']
                 ));
             }
+        } else {
+            $rows = array_map(
+                static fn (mixed $row): array => [$row],
+                $rows
+            );
         }
 
-        return self::applyPadding($rows, $padding);
+        if ($rows === []) {
+            return [ExcelError::CALC(), null];
+        }
+
+        return self::applyPaddingWithMask($rows, $padding, $paddingIsQuoted);
     }
 
     /**
      * @param mixed[] $rows
      *
-     * @return mixed[]
+     * @return array{0: mixed[], 1: mixed}
      */
-    private static function applyPadding(array $rows, mixed $padding): array
+    private static function applyPaddingWithMask(array $rows, mixed $padding, bool $paddingIsQuoted): array
     {
         $columnCount = array_reduce(
             $rows,
@@ -175,19 +237,35 @@ class Text
             0
         );
 
-        return array_map(
-            fn (array $row): array => (count($row) < $columnCount) //* @phpstan-ignore argument.type (I don't know)
-                    ? array_merge($row, array_fill(0, $columnCount - count($row), $padding))
-                    : $row,
-            $rows
-        );
+        $paddedRows = [];
+        $maskRows = [];
+        $hasQuotedError = false;
+        foreach ($rows as $row) {
+            /** @var mixed[] $row */
+            $rowLen = count($row);
+            $padLen = $columnCount - $rowLen;
+            $paddedRow = $padLen > 0 ? array_merge($row, array_fill(0, $padLen, $padding)) : $row;
+            $paddedRows[] = $paddedRow;
+            $maskRow = [];
+            foreach ($paddedRow as $idx => $elem) {
+                $isQuotedToken = ($idx < $rowLen) ? true : $paddingIsQuoted;
+                $elemIsQuotedError = $isQuotedToken && is_string($elem) && ErrorValue::isError($elem, true);
+                $maskRow[$idx] = $elemIsQuotedError;
+                if ($elemIsQuotedError) {
+                    $hasQuotedError = true;
+                }
+            }
+            $maskRows[] = $maskRow;
+        }
+
+        return [$paddedRows, $hasQuotedError ? $maskRows : null];
     }
 
     /**
-     * @param null|array<string>|string $delimiter the text that marks the point before which you want to split
-     *                                 Multiple delimiters can be passed as an array of string values
+     * @param mixed $delimiter the text that marks the point before which you want to split
+     *                         Multiple delimiters can be passed as an array of string values
      */
-    private static function buildDelimiter($delimiter): string
+    private static function buildDelimiter(mixed $delimiter): string
     {
         $valueSet = Functions::flattenArray($delimiter);
 
@@ -210,17 +288,58 @@ class Text
         return ($matchMode === true) ? 'miu' : 'mu';
     }
 
-    /** @param mixed[][] $array */
-    public static function fromArray(array $array, int $format = 0): string
+    public static function fromArray(mixed $array, mixed $format = 0): string
     {
+        return self::fromArrayWithQuotedMask($array, $format, null);
+    }
+
+    /** @internal */
+    public static function fromArrayWithQuotedMask(mixed $array, mixed $format = 0, mixed $quotedMask = null, bool $formatIsQuoted = false): string
+    {
+        $format = Functions::flattenSingleValue($format) ?? 0;
+        if (!$formatIsQuoted && ErrorValue::isError($format, true)) {
+            return StringHelper::convertToString($format);
+        }
+        if (is_bool($format)) {
+            $format = (int) $format;
+        } elseif (!is_numeric($format)) {
+            return ExcelError::VALUE();
+        } else {
+            $floatFormat = (float) $format;
+            if ($floatFormat !== 0.0 && $floatFormat !== 1.0) {
+                return ExcelError::VALUE();
+            }
+            $format = (int) $floatFormat;
+        }
+        if (!is_array($array)) {
+            $array = [[$array]];
+            $quotedMask = [[$quotedMask === true]];
+        }
+        $maskIsArray = is_array($quotedMask);
+        $maskRows = $maskIsArray ? array_values($quotedMask) : [];
         $result = [];
-        foreach ($array as $row) {
+        $rowPos = 0;
+        foreach ($array as $rowKey => $row) {
+            $rowMask = $quotedMask === true
+                ? true
+                : ($maskIsArray ? (array_key_exists($rowKey, $quotedMask) ? $quotedMask[$rowKey] : ($maskRows[$rowPos] ?? null)) : null);
+            if (!is_array($row)) {
+                $row = [$row];
+                $rowMask = [$rowMask === true];
+            }
+            $rowMaskIsArray = is_array($rowMask);
+            $rowMaskCols = $rowMaskIsArray ? array_values($rowMask) : [];
             $cells = [];
-            foreach ($row as $cellValue) {
-                $value = ($format === 1) ? self::formatValueMode1($cellValue) : self::formatValueMode0($cellValue);
+            $colPos = 0;
+            foreach ($row as $colKey => $cellValue) {
+                $cellIsQuoted = $rowMask === true
+                    || ($rowMaskIsArray && ((array_key_exists($colKey, $rowMask) ? $rowMask[$colKey] : ($rowMaskCols[$colPos] ?? null)) === true));
+                $value = ($format === 1) ? self::formatValueMode1($cellValue, $cellIsQuoted) : self::formatValueMode0($cellValue);
                 $cells[] = $value;
+                ++$colPos;
             }
             $result[] = implode(($format === 1) ? ',' : ', ', $cells);
+            ++$rowPos;
         }
 
         $result = implode(($format === 1) ? ';' : ', ', $result);
@@ -237,10 +356,16 @@ class Text
         return StringHelper::convertToString($cellValue);
     }
 
-    private static function formatValueMode1(mixed $cellValue): string
+    private static function formatValueMode1(mixed $cellValue, bool $isQuotedString = false): string
     {
-        if (is_string($cellValue) && ErrorValue::isError($cellValue) === false) {
-            return Calculation::FORMULA_STRING_QUOTE . $cellValue . Calculation::FORMULA_STRING_QUOTE;
+        if (is_string($cellValue) && ($isQuotedString || ErrorValue::isError($cellValue) === false)) {
+            return Calculation::FORMULA_STRING_QUOTE
+                . str_replace(
+                    Calculation::FORMULA_STRING_QUOTE,
+                    Calculation::FORMULA_STRING_QUOTE . Calculation::FORMULA_STRING_QUOTE,
+                    $cellValue
+                )
+                . Calculation::FORMULA_STRING_QUOTE;
         } elseif (is_bool($cellValue)) {
             return Calculation::getLocaleBoolean($cellValue ? 'TRUE' : 'FALSE');
         }

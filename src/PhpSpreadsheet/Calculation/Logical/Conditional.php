@@ -3,15 +3,52 @@
 namespace PhpOffice\PhpSpreadsheet\Calculation\Logical;
 
 use PhpOffice\PhpSpreadsheet\Calculation\ArrayEnabled;
-use PhpOffice\PhpSpreadsheet\Calculation\Exception;
+use PhpOffice\PhpSpreadsheet\Calculation\Calculation;
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ErrorValue;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
-use PhpOffice\PhpSpreadsheet\Calculation\Information\Value;
 
 class Conditional
 {
     use ArrayEnabled;
+
+    /**
+     * Coerce a logical condition value (for IF / IFS) to bool, or return/propagate an Excel error string.
+     */
+    public static function coerceCondition(mixed $condition): bool|string
+    {
+        $condition = Functions::flattenSingleValue($condition);
+
+        if ($condition === null) {
+            return false;
+        }
+        if (is_bool($condition)) {
+            return $condition;
+        }
+        if (is_int($condition) || is_float($condition)) {
+            if (is_float($condition) && (is_nan($condition) || is_infinite($condition))) {
+                return ExcelError::NAN();
+            }
+
+            return $condition != 0;
+        }
+        if (is_string($condition)) {
+            if (ErrorValue::isError($condition, true)) {
+                return $condition;
+            }
+            $upper = mb_strtoupper($condition, 'UTF-8');
+            if ($upper === 'TRUE' || $upper === mb_strtoupper(Calculation::getTRUE(), 'UTF-8')) {
+                return true;
+            }
+            if ($upper === 'FALSE' || $upper === mb_strtoupper(Calculation::getFALSE(), 'UTF-8')) {
+                return false;
+            }
+
+            return ExcelError::VALUE();
+        }
+
+        return ExcelError::VALUE();
+    }
 
     /**
      * STATEMENT_IF.
@@ -48,19 +85,219 @@ class Conditional
      */
     public static function statementIf(mixed $condition = true, mixed $returnIfTrue = 0, mixed $returnIfFalse = false): mixed
     {
-        if (is_array($condition)) {
-            return self::evaluateArrayArguments([self::class, 'statementIf'], $condition, $returnIfTrue, $returnIfFalse);
-        }
-        $condition = ($condition === null) ? true : Functions::flattenSingleValue($condition);
-
-        if (ErrorValue::isError($condition, true)) {
-            return $condition;
+        if (is_array($condition) && self::hasMoreThanOneElement($condition)) {
+            return self::evaluateArrayIf($condition, $returnIfTrue, $returnIfFalse);
         }
 
-        $returnIfTrue = $returnIfTrue ?? 0;
-        $returnIfFalse = $returnIfFalse ?? false;
+        $coerced = self::coerceCondition($condition);
+        if (is_string($coerced)) {
+            return $coerced;
+        }
 
-        return ((bool) $condition) ? $returnIfTrue : $returnIfFalse;
+        return $coerced ? $returnIfTrue : $returnIfFalse;
+    }
+
+    /**
+     * True depth-first early-exit check for whether a possibly nested array contains more than one leaf value.
+     *
+     * @param mixed[] $value
+     */
+    private static function hasMoreThanOneElement(array $value, int &$count = 0): bool
+    {
+        foreach ($value as $item) {
+            if (is_array($item)) {
+                if (self::hasMoreThanOneElement($item, $count)) {
+                    return true;
+                }
+            } elseif (++$count > 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Evaluate IF() element-by-element across 1, 2, or 3 array arguments using positional broadcasting.
+     *
+     * @param mixed[] $condition
+     *
+     * @return mixed[]
+     */
+    private static function evaluateArrayIf(array $condition, mixed $returnIfTrue, mixed $returnIfFalse): array
+    {
+        $prepared = self::prepareBroadcastArguments([$condition, $returnIfTrue, $returnIfFalse]);
+        if ($prepared === null) {
+            return [];
+        }
+        [$is1dOnly, $matrices, $dimensions, $rows, $cols] = $prepared;
+
+        $result = [];
+        for ($r = 0; $r < $rows; ++$r) {
+            $rowResult = [];
+            for ($c = 0; $c < $cols; ++$c) {
+                $condVal = self::matrixElementAt($matrices[0], $dimensions[0][0], $dimensions[0][1], $r, $c);
+                $coerced = self::coerceCondition($condVal);
+                if (is_string($coerced)) {
+                    $cellResult = $coerced;
+                } elseif ($coerced) {
+                    $cellResult = self::matrixElementAt($matrices[1], $dimensions[1][0], $dimensions[1][1], $r, $c) ?? 0;
+                } else {
+                    $cellResult = self::matrixElementAt($matrices[2], $dimensions[2][0], $dimensions[2][1], $r, $c) ?? 0;
+                }
+                $rowResult[$c] = $cellResult;
+            }
+            $result[$r] = $rowResult;
+        }
+
+        return $is1dOnly ? $result[0] : $result;
+    }
+
+    /**
+     * Evaluate IFS() element-by-element across array arguments using positional broadcasting.
+     *
+     * @param array<int, mixed> $arguments
+     *
+     * @return mixed[]
+     */
+    private static function evaluateArrayIfs(array $arguments): array
+    {
+        $prepared = self::prepareBroadcastArguments($arguments);
+        if ($prepared === null) {
+            return [];
+        }
+        [$is1dOnly, $matrices, $dimensions, $rows, $cols] = $prepared;
+        $argumentCount = count($arguments);
+
+        $result = [];
+        for ($r = 0; $r < $rows; ++$r) {
+            $rowResult = [];
+            for ($c = 0; $c < $cols; ++$c) {
+                $cellResult = ExcelError::NA();
+                for ($i = 0; $i < $argumentCount; $i += 2) {
+                    $condVal = self::matrixElementAt($matrices[$i], $dimensions[$i][0], $dimensions[$i][1], $r, $c);
+                    $coerced = self::coerceCondition($condVal);
+                    if (is_string($coerced)) {
+                        $cellResult = $coerced;
+
+                        break;
+                    }
+                    if ($coerced) {
+                        $cellResult = self::matrixElementAt($matrices[$i + 1], $dimensions[$i + 1][0], $dimensions[$i + 1][1], $r, $c) ?? 0;
+
+                        break;
+                    }
+                }
+                $rowResult[$c] = $cellResult;
+            }
+            $result[$r] = $rowResult;
+        }
+
+        return $is1dOnly ? $result[0] : $result;
+    }
+
+    /**
+     * Normalize all arguments into 2D matrices and compute broadcasted dimensions.
+     *
+     * @param array<int, mixed> $arguments
+     *
+     * @return ?array{bool, array<int, array<int, array<int, mixed>>>, array<int, array{int, int}>, int, int}
+     */
+    private static function prepareBroadcastArguments(array $arguments): ?array
+    {
+        $is1dOnly = true;
+        $matrices = [];
+        $dimensions = [];
+        $rows = 0;
+        $cols = 0;
+
+        foreach ($arguments as $index => $argument) {
+            if (is_array($argument) && !self::isFlatArray($argument)) {
+                $is1dOnly = false;
+            }
+            $matrix = self::normalizeTo2dArray($argument);
+            [$argRows, $argCols] = self::matrixDimensions($matrix);
+            $matrices[$index] = $matrix;
+            $dimensions[$index] = [$argRows, $argCols];
+            $rows = max($rows, $argRows);
+            $cols = max($cols, $argCols);
+        }
+
+        if ($rows === 0 || $cols === 0) {
+            return null;
+        }
+
+        return [$is1dOnly, $matrices, $dimensions, $rows, $cols];
+    }
+
+    /** @param mixed[] $value */
+    private static function isFlatArray(array $value): bool
+    {
+        foreach ($value as $item) {
+            if (is_array($item)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /** @return array<int, array<int, mixed>> */
+    private static function normalizeTo2dArray(mixed $value): array
+    {
+        if (!is_array($value)) {
+            return [[$value]];
+        }
+        if ($value === []) {
+            return [];
+        }
+        if (self::isFlatArray($value)) {
+            return [array_values($value)];
+        }
+
+        $matrix = [];
+        foreach ($value as $row) {
+            $matrix[] = is_array($row) ? array_values($row) : [$row];
+        }
+
+        return $matrix;
+    }
+
+    /**
+     * @param array<int, array<int, mixed>> $matrix
+     *
+     * @return array{int, int}
+     */
+    private static function matrixDimensions(array $matrix): array
+    {
+        $rows = count($matrix);
+        if ($rows === 0) {
+            return [0, 0];
+        }
+        $cols = 0;
+        foreach ($matrix as $row) {
+            $rowCols = count($row);
+            if ($rowCols > $cols) {
+                $cols = $rowCols;
+            }
+        }
+
+        return [$rows, $cols];
+    }
+
+    /** @param array<int, array<int, mixed>> $matrix */
+    private static function matrixElementAt(array $matrix, int $rows, int $cols, int $r, int $c): mixed
+    {
+        if ($rows === 0 || $cols === 0) {
+            return ExcelError::NA();
+        }
+        $rowIndex = ($rows === 1) ? 0 : $r;
+        $colIndex = ($cols === 1) ? 0 : $c;
+        if (!array_key_exists($rowIndex, $matrix) || !array_key_exists($colIndex, $matrix[$rowIndex])) {
+            return ExcelError::NA();
+        }
+
+        return $matrix[$rowIndex][$colIndex];
     }
 
     /**
@@ -138,7 +375,7 @@ class Conditional
     public static function IFERROR(mixed $testValue = '', mixed $errorpart = ''): mixed
     {
         if (is_array($testValue)) {
-            return self::evaluateArrayArgumentsSubset([self::class, __FUNCTION__], 1, $testValue, $errorpart);
+            return self::evaluateArrayIfError($testValue, $errorpart, false);
         }
 
         $errorpart = $errorpart ?? '';
@@ -165,13 +402,46 @@ class Conditional
     public static function IFNA(mixed $testValue = '', mixed $napart = ''): mixed
     {
         if (is_array($testValue)) {
-            return self::evaluateArrayArgumentsSubset([self::class, __FUNCTION__], 1, $testValue, $napart);
+            return self::evaluateArrayIfError($testValue, $napart, true);
         }
 
         $napart = $napart ?? '';
         $testValue = $testValue ?? 0; // this is how Excel handles empty cell
 
         return self::statementIf(ErrorValue::isNa($testValue), $napart, $testValue);
+    }
+
+    /**
+     * Evaluate IFERROR()/IFNA() element-by-element across array arguments using positional broadcasting.
+     *
+     * @param mixed[] $testValue
+     *
+     * @return mixed[]
+     */
+    private static function evaluateArrayIfError(array $testValue, mixed $fallback, bool $naOnly): array
+    {
+        $prepared = self::prepareBroadcastArguments([$testValue, $fallback]);
+        if ($prepared === null) {
+            return [];
+        }
+        [$is1dOnly, $matrices, $dimensions, $rows, $cols] = $prepared;
+
+        $result = [];
+        for ($r = 0; $r < $rows; ++$r) {
+            $rowResult = [];
+            for ($c = 0; $c < $cols; ++$c) {
+                $elemVal = self::matrixElementAt($matrices[0], $dimensions[0][0], $dimensions[0][1], $r, $c) ?? 0;
+                $isErr = $naOnly ? ErrorValue::isNa($elemVal) : ErrorValue::isError($elemVal);
+                if ($isErr) {
+                    $rowResult[$c] = self::matrixElementAt($matrices[1], $dimensions[1][0], $dimensions[1][1], $r, $c) ?? '';
+                } else {
+                    $rowResult[$c] = $elemVal;
+                }
+            }
+            $result[$r] = $rowResult;
+        }
+
+        return $is1dOnly ? $result[0] : $result;
     }
 
     /**
@@ -198,20 +468,18 @@ class Conditional
             return ExcelError::NA();
         }
         for ($i = 0; $i < $argumentCount; $i += 2) {
-            if (is_array($arguments[$i])) {
+            if (is_array($arguments[$i]) && self::hasMoreThanOneElement($arguments[$i])) {
                 // An array condition is evaluated element by element
-                return self::evaluateArrayArguments([self::class, 'IFS'], ...$arguments);
+                return self::evaluateArrayIfs(array_values($arguments));
             }
         }
-        // We use instance of Exception as a falseValue in order to prevent string collision with value in cell
-        $falseValueException = new Exception();
         for ($i = 0; $i < $argumentCount; $i += 2) {
-            $testValue = ($arguments[$i] === null) ? '' : Functions::flattenSingleValue($arguments[$i]);
-            $returnIfTrue = ($arguments[$i + 1] === null) ? '' : $arguments[$i + 1];
-            $result = self::statementIf($testValue, $returnIfTrue, $falseValueException);
-
-            if ($result !== $falseValueException) {
-                return $result;
+            $coerced = self::coerceCondition($arguments[$i]);
+            if (is_string($coerced)) {
+                return $coerced;
+            }
+            if ($coerced) {
+                return $arguments[$i + 1];
             }
         }
 
