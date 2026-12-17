@@ -4,14 +4,23 @@ namespace PhpOffice\PhpSpreadsheet\Calculation\LookupRef;
 
 use PhpOffice\PhpSpreadsheet\Calculation\Calculation;
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
+use PhpOffice\PhpSpreadsheet\Calculation\Information\ErrorValue;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
+use PhpOffice\PhpSpreadsheet\Cell\AddressRange;
 use PhpOffice\PhpSpreadsheet\Cell\Cell;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
-use PhpOffice\PhpSpreadsheet\Worksheet\Validations;
+use PhpOffice\PhpSpreadsheet\DefinedName;
+use PhpOffice\PhpSpreadsheet\Exception as SpreadsheetException;
+use PhpOffice\PhpSpreadsheet\ReferenceHelper;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 
 class Offset
 {
+    /**
+     * @var ?array{worksheet: Worksheet, address: string, minRow: int, maxRow: int, minCol: int, maxCol: int, populatedCount: int, area: int}
+     */
+    private static ?array $lastSparseRange = null;
+
     /**
      * OFFSET.
      *
@@ -44,17 +53,85 @@ class Offset
      */
     public static function OFFSET(?string $cellAddress = null, $rows = 0, $columns = 0, $height = null, $width = null, ?Cell $cell = null): string|array
     {
-        /** @var int */
+        self::$lastSparseRange = null;
+        $target = self::resolveTarget($cellAddress, $rows, $columns, $height, $width, $cell);
+        if (is_string($target)) {
+            return $target;
+        }
+
+        return self::extractRequiredCells($target[0], $target[1]);
+    }
+
+    /**
+     * @internal
+     *
+     * @return ?array{worksheet: Worksheet, address: string, minRow: int, maxRow: int, minCol: int, maxCol: int, populatedCount: int, area: int}
+     */
+    public static function consumeLastSparseRange(): ?array
+    {
+        $sparse = self::$lastSparseRange;
+        self::$lastSparseRange = null;
+
+        return $sparse;
+    }
+
+    public static function resolveReference(?string $cellAddress = null, mixed $rows = 0, mixed $columns = 0, mixed $height = null, mixed $width = null, ?Cell $cell = null): ?string
+    {
+        $target = self::resolveTarget($cellAddress, $rows, $columns, $height, $width, $cell);
+        if (is_string($target)) {
+            return null;
+        }
+
+        [$worksheet, $resolvedAddress] = $target;
+
+        return "'" . str_replace("'", "''", $worksheet->getTitle()) . "'!" . $resolvedAddress;
+    }
+
+    /** @return array{Worksheet, string}|string */
+    private static function resolveTarget(?string $cellAddress = null, mixed $rows = 0, mixed $columns = 0, mixed $height = null, mixed $width = null, ?Cell $cell = null): array|string
+    {
         $rows = Functions::flattenSingleValue($rows);
-        /** @var int */
         $columns = Functions::flattenSingleValue($columns);
-        /** @var int */
         $height = Functions::flattenSingleValue($height);
-        /** @var int */
         $width = Functions::flattenSingleValue($width);
 
         if ($cellAddress === null || $cellAddress === '') {
             return ExcelError::VALUE();
+        }
+        if (ErrorValue::isError($cellAddress, true)) {
+            return $cellAddress;
+        }
+        foreach ([$rows, $columns, $height, $width] as $offsetArg) {
+            if (is_string($offsetArg) && ErrorValue::isError($offsetArg, true)) {
+                return $offsetArg;
+            }
+        }
+        $rowsInt = self::coerceOffsetInt($rows, 0);
+        $columnsInt = self::coerceOffsetInt($columns, 0);
+        $heightInt = $height === null ? null : self::coerceOffsetInt($height, null);
+        $widthInt = $width === null ? null : self::coerceOffsetInt($width, null);
+        if (
+            $rowsInt === null
+            || $columnsInt === null
+            || ($height !== null && $heightInt === null)
+            || ($width !== null && $widthInt === null)
+        ) {
+            return ExcelError::VALUE();
+        }
+        if (is_string($rowsInt)) {
+            return $rowsInt;
+        }
+        if (is_string($columnsInt)) {
+            return $columnsInt;
+        }
+        if (is_string($heightInt)) {
+            return $heightInt;
+        }
+        if (is_string($widthInt)) {
+            return $widthInt;
+        }
+        if ($heightInt === 0 || $widthInt === 0) {
+            return ExcelError::REF();
         }
 
         if (!is_object($cell)) {
@@ -62,48 +139,163 @@ class Offset
         }
         $sheet = $cell->getParent()?->getParent(); // worksheet
         if ($sheet !== null) {
-            $cellAddress = Validations::definedNameToCoordinate($cellAddress, $sheet);
+            $cellAddress = self::resolveDefinedNameReference($cellAddress, $sheet, $cell);
         }
 
         [$cellAddress, $worksheet] = self::extractWorksheet($cellAddress, $cell);
+        if ($worksheet === null) {
+            return ExcelError::REF();
+        }
 
+        $cellAddress = Helpers::normalizeRangeOrder($cellAddress);
         $startCell = $endCell = $cellAddress;
         if (strpos($cellAddress, ':')) {
             [$startCell, $endCell] = explode(':', $cellAddress);
         }
-        [$startCellColumn, $startCellRow] = Coordinate::indexesFromString($startCell);
-        [, $endCellRow, $endCellColumn] = Coordinate::indexesFromString($endCell);
 
-        $startCellRow += $rows;
-        $startCellColumn += $columns - 1;
+        try {
+            [$startCellColumn, $startCellRow] = Coordinate::indexesFromString($startCell);
+            [$endCellColumnInt, $endCellRow] = Coordinate::indexesFromString($endCell);
+        } catch (SpreadsheetException) {
+            return ExcelError::VALUE();
+        }
+        if ($startCellColumn > $endCellColumnInt) {
+            [$startCellColumn, $endCellColumnInt] = [$endCellColumnInt, $startCellColumn];
+        }
+        if ($startCellRow > $endCellRow) {
+            [$startCellRow, $endCellRow] = [$endCellRow, $startCellRow];
+        }
+        $endCellColumn = Coordinate::stringFromColumnIndex($endCellColumnInt);
 
-        if (($startCellRow <= 0) || ($startCellColumn < 0)) {
+        $startCellRow += $rowsInt;
+        $startCellColumn += $columnsInt - 1;
+
+        if (
+            $startCellRow <= 0
+            || $startCellRow > AddressRange::MAX_ROW
+            || $startCellColumn < 0
+            || $startCellColumn >= AddressRange::MAX_COLUMN_INT
+        ) {
             return ExcelError::REF();
         }
 
-        $endCellColumn = self::adjustEndCellColumnForWidth($endCellColumn, $width, $startCellColumn, $columns);
-        $startCellColumn = Coordinate::stringFromColumnIndex($startCellColumn + 1);
+        if ($widthInt !== null && $widthInt < 0) {
+            $endCellColumn = $startCellColumn;
+            $startCellColumn = $startCellColumn + $widthInt + 1;
+        } else {
+            $endCellColumn = self::adjustEndCellColumnForWidth($endCellColumn, $widthInt, $startCellColumn, $columnsInt);
+        }
 
-        $endCellRow = self::adjustEndCellRowForHeight($height, $startCellRow, $rows, $endCellRow);
+        if ($heightInt !== null && $heightInt < 0) {
+            $endCellRow = $startCellRow;
+            $startCellRow = $startCellRow + $heightInt + 1;
+        } else {
+            $endCellRow = self::adjustEndCellRowForHeight($heightInt, $startCellRow, $rowsInt, $endCellRow);
+        }
 
-        if (($endCellRow <= 0) || ($endCellColumn < 0)) {
+        if (
+            $startCellRow <= 0
+            || $startCellColumn < 0
+            || $endCellRow <= 0
+            || $endCellRow > AddressRange::MAX_ROW
+            || $endCellColumn < 0
+            || $endCellColumn >= AddressRange::MAX_COLUMN_INT
+        ) {
             return ExcelError::REF();
         }
-        $endCellColumn = Coordinate::stringFromColumnIndex($endCellColumn + 1);
+        $startCellColumnStr = Coordinate::stringFromColumnIndex($startCellColumn + 1);
+        $endCellColumnStr = Coordinate::stringFromColumnIndex($endCellColumn + 1);
 
-        $cellAddress = "{$startCellColumn}{$startCellRow}";
-        if (($startCellColumn != $endCellColumn) || ($startCellRow != $endCellRow)) {
-            $cellAddress .= ":{$endCellColumn}{$endCellRow}";
+        $cellAddress = "{$startCellColumnStr}{$startCellRow}";
+        if (($startCellColumnStr != $endCellColumnStr) || ($startCellRow != $endCellRow)) {
+            $cellAddress .= ":{$endCellColumnStr}{$endCellRow}";
         }
 
-        return self::extractRequiredCells($worksheet, $cellAddress);
+        return [$worksheet, $cellAddress];
+    }
+
+    private static function coerceOffsetInt(mixed $value, ?int $defaultForNull): int|string|null
+    {
+        if ($value === null) {
+            return $defaultForNull;
+        }
+        if (is_int($value)) {
+            return abs($value) > AddressRange::MAX_ROW ? ExcelError::REF() : $value;
+        }
+        if (is_bool($value)) {
+            return (int) $value;
+        }
+        if (is_float($value)) {
+            if (!is_finite($value)) {
+                return null;
+            }
+
+            return abs($value) >= AddressRange::MAX_ROW + 1 ? ExcelError::REF() : (int) $value;
+        }
+        if (is_string($value) && is_numeric($value)) {
+            $num = 0 + $value;
+            $floatNum = (float) $num;
+            if (!is_finite($floatNum)) {
+                return null;
+            }
+
+            return abs($floatNum) >= AddressRange::MAX_ROW + 1 ? ExcelError::REF() : (int) $num;
+        }
+
+        return null;
     }
 
     /** @return mixed[] */
     private static function extractRequiredCells(?Worksheet $worksheet, string $cellAddress): array
     {
+        if ($worksheet !== null && str_contains($cellAddress, ':')) {
+            if (Indirect::isSparseRangeResultAllowed()) {
+                $sparse = Indirect::extractSparseRangeIfEligible($worksheet, $cellAddress);
+                if ($sparse !== null) {
+                    self::$lastSparseRange = $sparse['meta'];
+
+                    return $sparse['values'];
+                }
+            }
+            [$startCell, $endCell] = explode(':', $cellAddress, 2);
+            [$startCol, $startRow] = Coordinate::indexesFromString($startCell);
+            [$endCol, $endRow] = Coordinate::indexesFromString($endCell);
+            $area = (abs($endRow - $startRow) + 1) * (abs($endCol - $startCol) + 1);
+            if ($area > Indirect::SPARSE_RANGE_CELL_THRESHOLD) {
+                return Calculation::getInstance($worksheet->getParent())
+                    ->extractCellRange($cellAddress, $worksheet, false, createCell: false);
+            }
+        }
+
         return Calculation::getInstance($worksheet?->getParent())
             ->extractCellRange($cellAddress, $worksheet, false);
+    }
+
+    private static function resolveDefinedNameReference(string $cellAddress, Worksheet $sheet, Cell $cell): string
+    {
+        $sheetName = '';
+        $nameToResolve = ltrim($cellAddress, '=');
+        if (str_contains($nameToResolve, '!')) {
+            [$sheetName, $nameToResolve] = Worksheet::extractSheetTitle($nameToResolve, true, true);
+        }
+        $definedName = DefinedName::resolveName((string) $nameToResolve, $sheet, (string) $sheetName);
+        if ($definedName === null || $definedName->isFormula()) {
+            return $cellAddress;
+        }
+        $rawValue = $definedName->getValue();
+        $formula = str_starts_with($rawValue, '=') ? $rawValue : '=' . $rawValue;
+        $adjusted = ReferenceHelper::getInstance()->updateFormulaReferencesAnyWorksheet(
+            $formula,
+            Coordinate::columnIndexFromString($cell->getColumn()) - 1,
+            $cell->getRow() - 1
+        );
+        $resolved = Helpers::normalizeRangeOrder(ltrim($adjusted, '='));
+        $targetSheet = $definedName->getWorksheet();
+        if (!str_contains($resolved, '!') && $targetSheet !== null && $targetSheet !== $sheet) {
+            return "'" . str_replace("'", "''", $targetSheet->getTitle()) . "'!" . $resolved;
+        }
+
+        return $resolved;
     }
 
     /** @return array{string, ?Worksheet} */

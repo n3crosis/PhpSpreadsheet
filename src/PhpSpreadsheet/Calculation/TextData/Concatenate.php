@@ -160,8 +160,23 @@ class Concatenate
         $aArgs = Functions::flattenArray($args);
         $returnValue = self::evaluateTextJoinArray($ignoreEmpty, $aArgs);
 
-        /** @var string[] $aArgs */
-        $returnValue ??= implode($delimiter, $aArgs);
+        if ($returnValue === null) {
+            $delimiterStr = StringHelper::convertToString($delimiter);
+            $delimiterLen = StringHelper::countCharacters($delimiterStr);
+            $argCount = count($aArgs);
+            if ($argCount > 1 && ((float) ($argCount - 1) * (float) $delimiterLen) > (float) DataType::MAX_STRING_LENGTH) {
+                return ExcelError::CALC();
+            }
+            $totalLen = $argCount > 1 ? ($argCount - 1) * $delimiterLen : 0;
+            foreach ($aArgs as $argStr) {
+                $totalLen += StringHelper::countCharacters(StringHelper::convertToString($argStr));
+                if ($totalLen > DataType::MAX_STRING_LENGTH) {
+                    return ExcelError::CALC();
+                }
+            }
+            /** @var string[] $aArgs */
+            $returnValue = implode($delimiterStr, $aArgs);
+        }
         if (StringHelper::countCharacters($returnValue) > DataType::MAX_STRING_LENGTH) {
             $returnValue = ExcelError::CALC();
         }
@@ -218,7 +233,7 @@ class Concatenate
             $returnValue = '';
         } else {
             $maxTimes = 1 + (int) floor(DataType::MAX_STRING_LENGTH / StringHelper::countCharacters($stringValue));
-            $safeTimes = min($maxTimes, (int) $repeatCount);
+            $safeTimes = ((float) $repeatCount > (float) $maxTimes) ? $maxTimes : (int) $repeatCount;
             $returnValue = str_repeat($stringValue, $safeTimes);
             if (StringHelper::countCharacters($returnValue) > DataType::MAX_STRING_LENGTH) {
                 $returnValue = ExcelError::VALUE(); // note VALUE not CALC

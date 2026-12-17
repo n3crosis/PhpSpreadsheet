@@ -36,7 +36,7 @@ class AddressHelper
         bool $useLocale = true
     ): string {
         [$rowChar, $colChar] = $useLocale ? self::getRowAndColumnChars() : ['R', 'C'];
-        $regex = '/^(' . $rowChar . '(\[?[-+]?\d*\]?))(' . $colChar . '(\[?[-+]?\d*\]?))$/i';
+        $regex = '/^(' . $rowChar . '(\[?[-+]?\d*\]?))(' . $colChar . '(\[?[-+]?\d*\]?))$/iD';
         $validityCheck = preg_match($regex, $address, $cellReference);
 
         if (empty($validityCheck)) {
@@ -50,8 +50,15 @@ class AddressHelper
         }
         //    Bracketed R references are relative to the current row
         if ($rowReference[0] === '[') {
-            $rowReference = $currentRowNumber + (int) trim($rowReference, '[]');
+            $rowFloat = (float) $currentRowNumber + (float) trim($rowReference, '[]');
+        } else {
+            $rowFloat = (float) $rowReference;
         }
+        if (!is_finite($rowFloat) || $rowFloat < 1.0 || $rowFloat >= 9223372036854775808.0) {
+            throw new Exception('Invalid R1C1-format Cell Reference, Value out of range');
+        }
+        $rowReference = (int) $rowFloat;
+
         $columnReference = $cellReference[4];
         //    Empty C reference is the current column
         if ($columnReference === '') {
@@ -59,13 +66,15 @@ class AddressHelper
         }
         //    Bracketed C references are relative to the current column
         if ($columnReference[0] === '[') {
-            $columnReference = $currentColumnNumber + (int) trim($columnReference, '[]');
+            $colFloat = (float) $currentColumnNumber + (float) trim($columnReference, '[]');
+        } else {
+            $colFloat = (float) $columnReference;
         }
-        $columnReference = (int) $columnReference;
-
-        if ($columnReference <= 0 || $rowReference <= 0) {
+        if (!is_finite($colFloat) || $colFloat < 1.0 || $colFloat >= 9223372036854775808.0) {
             throw new Exception('Invalid R1C1-format Cell Reference, Value out of range');
         }
+        $columnReference = (int) $colFloat;
+
         $A1CellReference = Coordinate::stringFromColumnIndex($columnReference) . $rowReference;
 
         return $A1CellReference;

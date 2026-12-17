@@ -47,12 +47,23 @@ class Helpers
         if (!is_numeric($value)) {
             throw new CalcExp(ExcelError::VALUE());
         }
-        $value = (int) $value;
-        if ($value < $minValue) {
+        if (is_int($value)) {
+            if ($value < $minValue) {
+                throw new CalcExp(ExcelError::VALUE());
+            }
+
+            return $value;
+        }
+        $floatVal = (float) $value;
+        if (!is_finite($floatVal) || $floatVal < (float) $minValue || $floatVal >= (float) PHP_INT_MAX) {
+            throw new CalcExp(ExcelError::VALUE());
+        }
+        $intVal = (int) $floatVal;
+        if ($intVal < $minValue) {
             throw new CalcExp(ExcelError::VALUE());
         }
 
-        return (int) $value;
+        return $intVal;
     }
 
     public static function extractFloat(mixed $value): float

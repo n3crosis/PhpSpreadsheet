@@ -5,6 +5,7 @@ namespace PhpOffice\PhpSpreadsheet\Calculation\TextData;
 use PhpOffice\PhpSpreadsheet\Calculation\ArrayEnabled;
 use PhpOffice\PhpSpreadsheet\Calculation\Exception as CalcExp;
 use PhpOffice\PhpSpreadsheet\Calculation\Functions;
+use PhpOffice\PhpSpreadsheet\Calculation\Information\ErrorValue;
 use PhpOffice\PhpSpreadsheet\Calculation\Information\ExcelError;
 use PhpOffice\PhpSpreadsheet\Shared\StringHelper;
 
@@ -227,6 +228,109 @@ class Extract
             : array_slice($split, $instance * 2 - $adjust);
 
         return implode('', $split);
+    }
+
+    /**
+     * Evaluate scalar TEXTBEFORE / TEXTAFTER while preserving quoted error-shaped strings as literal text.
+     *
+     * @internal
+     */
+    public static function beforeAfterQuoted(
+        bool $isBefore,
+        mixed $text,
+        bool $textQuoted,
+        mixed $delimiter,
+        bool $delimQuoted,
+        mixed $instance = 1,
+        mixed $matchMode = 0,
+        mixed $matchEnd = 0,
+        mixed $ifNotFound = '#N/A'
+    ): string {
+        try {
+            $textStr = Helpers::extractString($text ?? '', !$textQuoted);
+            if (!$delimQuoted) {
+                Helpers::extractString(Functions::flattenSingleValue($delimiter ?? ''), true);
+            }
+        } catch (CalcExp $e) {
+            return $e->getMessage();
+        }
+
+        $instanceInt = (int) StringHelper::convertToString($instance);
+        $matchModeInt = (int) StringHelper::convertToString($matchMode);
+        $matchEndInt = (int) StringHelper::convertToString($matchEnd);
+        /** @var null|array<string>|string $delimArg */
+        $delimArg = $delimiter;
+        $split = self::validateTextBeforeAfter($textStr, $delimArg, $instanceInt, $matchModeInt, $matchEndInt, StringHelper::convertToString($ifNotFound));
+        if (is_string($split)) {
+            return $split;
+        }
+        if (Helpers::extractString(Functions::flattenSingleValue($delimiter ?? '')) === '') {
+            if ($isBefore) {
+                return ($instanceInt > 0) ? '' : $textStr;
+            }
+
+            return ($instanceInt < 0) ? '' : $textStr;
+        }
+
+        $flags = self::matchFlags($matchModeInt);
+        $builtDelimiter = self::buildDelimiter($delimArg);
+        $adjust = preg_match('/^' . $builtDelimiter . "\$/{$flags}", $split[0]);
+        $oddReverseAdjustment = count($split) % 2;
+
+        if ($isBefore) {
+            $split = ($instanceInt < 0)
+                ? array_slice($split, 0, max(count($split) - (abs($instanceInt) * 2 - 1) - $adjust - $oddReverseAdjustment, 0))
+                : array_slice($split, 0, $instanceInt * 2 - 1 - $adjust);
+        } else {
+            $split = ($instanceInt < 0)
+                ? array_slice($split, count($split) - ((int) abs($instanceInt + 1) * 2) - $adjust - $oddReverseAdjustment)
+                : array_slice($split, $instanceInt * 2 - $adjust);
+        }
+
+        return implode('', $split);
+    }
+
+    /**
+     * Determine whether TEXTBEFORE / TEXTAFTER returned a genuine error rather than extracting
+     * an error-shaped substring or returning a quoted error-shaped $ifNotFound fallback.
+     *
+     * @internal
+     */
+    public static function isBeforeAfterError(
+        mixed $text,
+        mixed $delimiter,
+        mixed $instance = 1,
+        mixed $matchMode = 0,
+        mixed $matchEnd = 0,
+        bool $ifNotFoundIsQuoted = false,
+        bool $textQuoted = false,
+        bool $delimQuoted = false
+    ): bool {
+        try {
+            $textStr = Helpers::extractString($text ?? '', !$textQuoted);
+            if (!$delimQuoted) {
+                Helpers::extractString(Functions::flattenSingleValue($delimiter ?? ''), true);
+            }
+        } catch (CalcExp) {
+            return true;
+        }
+        foreach ([$instance, $matchMode, $matchEnd] as $numArg) {
+            if (is_string($numArg) && ErrorValue::isError($numArg, true)) {
+                return true;
+            }
+        }
+        $instanceInt = (int) StringHelper::convertToString($instance);
+        $matchModeInt = (int) StringHelper::convertToString($matchMode);
+        $matchEndInt = (int) StringHelper::convertToString($matchEnd);
+        /** @var null|array<string>|string $delimArg */
+        $delimArg = $delimiter;
+        $sentinel = "\x00__PHPSPREADSHEET_NOT_FOUND__\x00";
+        $split = self::validateTextBeforeAfter($textStr, $delimArg, $instanceInt, $matchModeInt, $matchEndInt, $sentinel);
+        if (is_string($split)) {
+            return $split === $sentinel ? !$ifNotFoundIsQuoted : true;
+        }
+
+        return false;
     }
 
     /**

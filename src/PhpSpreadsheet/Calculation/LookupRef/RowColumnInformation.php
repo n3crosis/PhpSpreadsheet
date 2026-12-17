@@ -50,6 +50,9 @@ class RowColumnInformation
         if (self::cellAddressNullOrWhitespace($cellAddress)) {
             return self::cellColumn($cell);
         }
+        if (is_string($cellAddress) && ErrorValue::isError($cellAddress, true)) {
+            return $cellAddress;
+        }
 
         if (is_array($cellAddress)) {
             foreach ($cellAddress as $columnKey => $value) {
@@ -160,6 +163,9 @@ class RowColumnInformation
     {
         if (self::cellAddressNullOrWhitespace($cellAddress)) {
             return self::cellRow($cell);
+        }
+        if (is_string($cellAddress) && ErrorValue::isError($cellAddress, true)) {
+            return $cellAddress;
         }
 
         if (is_array($cellAddress)) {
