@@ -15,7 +15,7 @@ use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 class ReferenceHelper
 {
     /**    Regular Expressions      */
-    private const UNQUOTED_SHEETNAME_CHARACTER = "[^\\s,!'&%^\\/\\*+<>=:({?\\[\\]\\\\-]";
+    private const UNQUOTED_SHEETNAME_CHARACTER = "[^\\s,!'&%^\\/\\*+<>=:({@?\\[\\]\\\\-]";
     private const SHEETNAME = '(?<!' . self::UNQUOTED_SHEETNAME_CHARACTER . ")(?<![\\[\\]'])(?:(?:\\[[^\\[\\]]++\\])?"
         . self::UNQUOTED_SHEETNAME_CHARACTER . "++|'(?:[^']++|'')*+')";
     private const SHEETNAME_PART = '((' . self::SHEETNAME . ')!)';
@@ -1104,15 +1104,26 @@ class ReferenceHelper
             return;
         }
 
+        $quotedName = "'" . str_replace("'", "''", $newName) . "'";
+        $pattern = '/' . Calculation::CALCULATION_REGEXP_STRING . '(*SKIP)(*F)|(' . self::SHEETNAME . ')!/u';
         foreach ($spreadsheet->getWorksheetIterator() as $sheet) {
             foreach ($sheet->getCoordinates(false) as $coordinate) {
                 $cell = $sheet->getCell($coordinate);
                 if ($cell->getDataType() === DataType::TYPE_FORMULA) {
                     $formula = $cell->getValueString();
-                    if (str_contains($formula, $oldName)) {
-                        $formula = str_replace("'" . $oldName . "'!", "'" . $newName . "'!", $formula);
-                        $formula = str_replace($oldName . '!', $newName . '!', $formula);
-                        $cell->setValueExplicit($formula, DataType::TYPE_FORMULA);
+                    if (!str_contains($formula, '!')) {
+                        continue;
+                    }
+                    // Only rename complete qualifiers. Sales! may be part of 'Sales!Q1'!
+                    $updated = preg_replace_callback($pattern, static function (array $matches) use ($oldName, $newName, $quotedName): string {
+                        if (Worksheet::unApostrophizeTitle($matches[1]) !== $oldName) {
+                            return $matches[0];
+                        }
+
+                        return ($matches[1][0] === "'" || Worksheet::nameRequiresQuotes($newName) ? $quotedName : $newName) . '!';
+                    }, $formula);
+                    if ($updated !== null && $updated !== $formula) {
+                        $cell->setValueExplicit($updated, DataType::TYPE_FORMULA);
                     }
                 }
             }

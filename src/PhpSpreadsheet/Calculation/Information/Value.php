@@ -210,8 +210,7 @@ class Value
 
         $fullCellReference = Functions::expandDefinedName($cellReference, $cell);
 
-        if (str_contains($cellReference, '!')) {
-            $cellReference = Functions::trimSheetFromCellReference($cellReference);
+        if (str_contains($cellReference, '!') && str_contains($cellReference, ':')) {
             $cellReferences = Coordinate::extractAllCellReferencesInRange($cellReference);
             if (count($cellReferences) > 1) {
                 return self::evaluateArrayArgumentsSubset([self::class, __FUNCTION__], 1, $cellReferences, $cell);
@@ -223,7 +222,7 @@ class Value
         $worksheetName = '';
         if (1 == preg_match('/^' . Calculation::CALCULATION_REGEXP_CELLREF . '$/i', $fullCellReference, $matches)) {
             $fullCellReference = $matches[6] . $matches[7];
-            $worksheetName = str_replace("''", "'", trim($matches[2], "'"));
+            $worksheetName = Worksheet::unApostrophizeTitle($matches[2]);
         }
 
         $worksheet = (!empty($worksheetName))

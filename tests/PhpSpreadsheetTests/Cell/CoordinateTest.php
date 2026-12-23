@@ -329,6 +329,17 @@ class CoordinateTest extends TestCase
         self::assertEquals($expectedResult, $result);
     }
 
+    public function testQuotedSheetInRange(): void
+    {
+        $range = "'O''!A1'!A1:B1";
+        self::assertTrue(Coordinate::coordinateIsInsideRange($range, "'O''!A1'!B1"));
+        self::assertSame(["'O''!A1'!A1", "'O''!A1'!B1"], Coordinate::extractAllCellReferencesInRange($range));
+
+        $this->expectException(Exception::class);
+        $this->expectExceptionMessage('3-D Range References are not supported');
+        Coordinate::extractAllCellReferencesInRange("'O''!A1'!A1:'Other!B2'!B1");
+    }
+
     public static function providerExtractAllCellReferencesInRange(): array
     {
         return require 'tests/data/CellExtractAllCellReferencesInRange.php';
